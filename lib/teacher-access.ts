@@ -52,7 +52,26 @@ export async function canAccessStudents(user: SessionUser, studentIds: string[])
   return true;
 }
 
-/** Vérifie qu'un enseignant (ou admin) est titulaire ou remplaçant d'un cours. */
+/**
+ * Enseignant qui assure réellement le cours : le remplaçant s'il y en a un, sinon le titulaire.
+ * Un titulaire remplacé perd tout accès au cours (appel, cahier de texte, devoirs) et ses heures
+ * sont comptées au remplaçant.
+ */
+export function lessonInChargeTeacherId(lesson: {
+  teacherId: string | null;
+  substituteId: string | null;
+}): string | null {
+  return lesson.substituteId ?? lesson.teacherId;
+}
+
+/** Filtre Prisma : cours assurés par cet enseignant (titulaire non remplacé, ou remplaçant). */
+export function lessonsInChargeWhere(teacherId: string) {
+  return {
+    OR: [{ teacherId, substituteId: null }, { substituteId: teacherId }],
+  };
+}
+
+/** Vérifie qu'un enseignant (ou admin) assure un cours (titulaire non remplacé ou remplaçant). */
 export async function canAccessLesson(
   user: SessionUser,
   lesson: { teacherId: string | null; substituteId: string | null }
@@ -61,5 +80,5 @@ export async function canAccessLesson(
   if (user.role !== "TEACHER") return false;
 
   const teacherId = await getEffectiveTeacherId(user.id);
-  return lesson.teacherId === teacherId || lesson.substituteId === teacherId;
+  return lessonInChargeTeacherId(lesson) === teacherId;
 }

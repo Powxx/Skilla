@@ -96,6 +96,12 @@ export default function TeacherPlanningClient({ teacherId }: { teacherId: string
     }
   };
 
+  // Cours où ce professeur est le titulaire mais a été remplacé : plus d'accès au cahier de texte / devoirs
+  const isReplacedForMe = Boolean(
+    selectedEvent?.extendedProps?.substituteId &&
+    selectedEvent.extendedProps.substituteId !== teacherId
+  );
+
   const openSubstituteTab = () => {
     setActiveTab('substitute');
     if (selectedEvent) void loadSubstitutionData(selectedEvent.id);
@@ -235,12 +241,14 @@ export default function TeacherPlanningClient({ teacherId }: { teacherId: string
               >
                 Infos
               </button>
-              <button
-                onClick={() => setActiveTab('content')}
-                className={`flex-1 py-3 text-xs font-bold uppercase tracking-wider transition ${activeTab === 'content' ? 'text-blue-600 border-b-2 border-blue-600 bg-blue-50/30' : 'text-slate-400 hover:text-slate-600'}`}
-              >
-                Cahier de texte
-              </button>
+              {!isReplacedForMe && (
+                <button
+                  onClick={() => setActiveTab('content')}
+                  className={`flex-1 py-3 text-xs font-bold uppercase tracking-wider transition ${activeTab === 'content' ? 'text-blue-600 border-b-2 border-blue-600 bg-blue-50/30' : 'text-slate-400 hover:text-slate-600'}`}
+                >
+                  Cahier de texte
+                </button>
+              )}
               <button
                 onClick={openSubstituteTab}
                 className={`flex-1 py-3 text-xs font-bold uppercase tracking-wider transition ${activeTab === 'substitute' ? 'text-blue-600 border-b-2 border-blue-600 bg-blue-50/30' : 'text-slate-400 hover:text-slate-600'}`}
@@ -258,6 +266,12 @@ export default function TeacherPlanningClient({ teacherId }: { teacherId: string
 
               {activeTab === 'info' && (
                 <div className="space-y-4">
+                  {isReplacedForMe && (
+                    <div className="p-3 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-medium">
+                      Ce cours est assuré par <span className="font-bold">{selectedEvent.extendedProps?.substitute || "un remplaçant"}</span>.
+                      L&apos;appel, le cahier de texte et les devoirs relèvent du remplaçant.
+                    </div>
+                  )}
                   <div className="grid grid-cols-2 gap-4">
                     <div className="p-3 bg-slate-50 rounded-2xl border border-slate-100">
                       <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1">Horaire</p>
@@ -277,7 +291,7 @@ export default function TeacherPlanningClient({ teacherId }: { teacherId: string
                 </div>
               )}
 
-              {activeTab === 'content' && (
+              {activeTab === 'content' && !isReplacedForMe && (
                 <form onSubmit={handleSaveContent} className="space-y-4">
                   <div>
                     <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1">Résumé du cours (fait)</label>

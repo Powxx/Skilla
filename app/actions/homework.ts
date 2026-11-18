@@ -161,7 +161,6 @@ export async function getLessonHomeworkStats(lessonId: string) {
 export async function adminToggleStudentHomeworkDone(lessonId: string, targetStudentId: string) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) throw new Error("Non autorisé");
-  const isAdmin = session.user.role === "ADMIN" || session.user.role === "SUPER_ADMIN";
   const lesson = await prisma.lesson.findUnique({
     where: { id: lessonId },
     select: { id: true, teacherId: true, substituteId: true, classId: true, subjectId: true }
@@ -172,7 +171,7 @@ export async function adminToggleStudentHomeworkDone(lessonId: string, targetStu
     throw new Error(DISPENSED_ERROR);
   }
 
-  if (!isAdmin && lesson.teacherId !== session.user.id && lesson.substituteId !== session.user.id) {
+  if (!(await canAccessLesson(session.user, lesson))) {
     throw new Error("Vous ne pouvez modifier les devoirs que pour vos propres cours.");
   }
 

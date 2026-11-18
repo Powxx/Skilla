@@ -5,6 +5,7 @@ import prisma from "@/lib/prisma";
 import ProfDevoirsClient, { TeacherLessonHomework } from "./prof-devoirs-client";
 
 import { getEffectiveTeacherId } from "@/lib/teacher-utils";
+import { lessonsInChargeWhere } from "@/lib/teacher-access";
 
 export const metadata = {
   title: "Gestion des devoirs — Espace Enseignant",
@@ -32,7 +33,7 @@ export default async function ProfDevoirsPage() {
   const [lessonsWithHw, upcomingLessons] = await Promise.all([
     prisma.lesson.findMany({
       where: {
-        OR: [{ teacherId }, { substituteId: teacherId }],
+        ...lessonsInChargeWhere(teacherId),
         homework: { not: null },
         isCancelled: false,
       },
@@ -56,7 +57,7 @@ export default async function ProfDevoirsPage() {
     }),
     prisma.lesson.findMany({
       where: {
-        OR: [{ teacherId }, { substituteId: teacherId }],
+        ...lessonsInChargeWhere(teacherId),
         startTime: { gte: now },
         homework: null,
         isCancelled: false,

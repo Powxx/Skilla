@@ -13,25 +13,41 @@ export default async function AdminHRTeachersPage() {
   const monthStart = startOfMonth(now);
   const monthEnd = endOfMonth(now);
 
-  const teachers = await prisma.user.findMany({
+  const lessonSelect = {
+    id: true,
+    startTime: true,
+    endTime: true,
+    isCancelled: true,
+  } as const;
+  const monthWhere = {
+    startTime: { gte: monthStart },
+    endTime: { lte: monthEnd },
+  };
+
+  const rawTeachers = await prisma.user.findMany({
     where: { role: "TEACHER", isActive: true },
     include: {
       contract: true,
+      // Cours du titulaire NON remplacés : un cours remplacé n'est pas compté au titulaire
       lessons: {
-        where: {
-          startTime: { gte: monthStart },
-          endTime: { lte: monthEnd },
-        },
-        select: {
-          id: true,
-          startTime: true,
-          endTime: true,
-          isCancelled: true,
-        }
-      }
+        where: { ...monthWhere, substituteId: null },
+        select: lessonSelect,
+      },
+      // Cours assurés en remplacement : comptés au remplaçant
+      substitutions: {
+        where: monthWhere,
+        select: lessonSelect,
+      },
     },
     orderBy: [{ lastName: 'asc' }, { firstName: 'asc' }]
   });
+
+  const teachers = rawTeachers.map(({ substitutions, ...t }) => ({
+    ...t,
+    lessons: [...t.lessons, ...substitutions].sort(
+      (a, b) => a.startTime.getTime() - b.startTime.getTime()
+    ),
+  }));
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">

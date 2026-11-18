@@ -67,7 +67,7 @@ function lessonHours(start: Date, end: Date): number {
  * chevauchants / simultanés par professeur (même algorithme que dans le planning).
  */
 function calculateMergedTeacherHours(
-  lessons: { startTime: Date; endTime: Date; teacherId?: string | null }[]
+  lessons: { startTime: Date; endTime: Date; teacherId?: string | null; substituteId?: string | null }[]
 ): number {
   if (lessons.length === 0) return 0;
 
@@ -79,14 +79,16 @@ function calculateMergedTeacherHours(
     const endMs = lesson.endTime.getTime();
     if (endMs <= startMs) continue;
 
-    if (!lesson.teacherId) {
+    // Un cours remplacé est compté au remplaçant
+    const inChargeId = lesson.substituteId ?? lesson.teacherId;
+    if (!inChargeId) {
       unassignedMs += endMs - startMs;
       continue;
     }
 
-    const intervals = teacherMap.get(lesson.teacherId) ?? [];
+    const intervals = teacherMap.get(inChargeId) ?? [];
     intervals.push({ start: startMs, end: endMs });
-    teacherMap.set(lesson.teacherId, intervals);
+    teacherMap.set(inChargeId, intervals);
   }
 
   let totalTeacherMs = 0;
@@ -511,13 +513,15 @@ export async function calculateAdminDashboardPayload(
         isCancelled: true,
         teacherId: true,
         teacher: { select: { firstName: true, lastName: true } },
+        substituteId: true,
+        substitute: { select: { firstName: true, lastName: true } },
       },
     }),
     prisma.lesson.findMany({
       where: {
         startTime: { gte: subDays(now, 84) },
       },
-      select: { startTime: true, endTime: true, teacherId: true, isCancelled: true, isAttendanceValidated: true },
+      select: { startTime: true, endTime: true, teacherId: true, substituteId: true, isCancelled: true, isAttendanceValidated: true },
     }),
     prisma.subject.findMany({
       select: { id: true, name: true },
@@ -552,6 +556,8 @@ export async function calculateAdminDashboardPayload(
         subject: { select: { id: true, name: true } },
         teacherId: true,
         teacher: { select: { id: true, firstName: true, lastName: true } },
+        substituteId: true,
+        substitute: { select: { id: true, firstName: true, lastName: true } },
       },
     }),
     prisma.lesson.count({
@@ -567,7 +573,7 @@ export async function calculateAdminDashboardPayload(
         endTime: { lte: monthEnd },
         isCancelled: false,
       },
-      select: { startTime: true, endTime: true, teacherId: true },
+      select: { startTime: true, endTime: true, teacherId: true, substituteId: true },
     }),
   ]);
 
@@ -778,12 +784,15 @@ export async function calculateAdminDashboardPayload(
   // Formateurs avec contenus manquants (pour relance ciblée)
   const teacherContentMap = new Map<string, { name: string; total: number; filled: number }>();
   for (const l of periodLessonsForContent) {
-    if (!l.teacherId || !l.teacher) continue;
-    const tName = formatTeacherName(l.teacher.firstName, l.teacher.lastName);
-    const entry = teacherContentMap.get(l.teacherId) ?? { name: tName, total: 0, filled: 0 };
+    // Le cahier de texte d'un cours remplacé incombe au remplaçant
+    const tId = l.substituteId ?? l.teacherId;
+    const tUser = l.substituteId ? l.substitute : l.teacher;
+    if (!tId || !tUser) continue;
+    const tName = formatTeacherName(tUser.firstName, tUser.lastName);
+    const entry = teacherContentMap.get(tId) ?? { name: tName, total: 0, filled: 0 };
     entry.total += 1;
     if (l.summary && l.summary.trim().length > 0) entry.filled += 1;
-    teacherContentMap.set(l.teacherId, entry);
+    teacherContentMap.set(tId, entry);
   }
   const teachersMissingContent = Array.from(teacherContentMap.entries())
     .map(([teacherId, data]) => ({
@@ -1190,14 +1199,17 @@ export async function calculateAdminDashboardPayload(
   >();
 
   for (const lesson of annualLessonsForTeachers) {
-    if (!lesson.teacherId || !lesson.teacher || lesson.isCancelled) continue;
+    // Les heures d'un cours remplacé sont comptées au remplaçant, pas au titulaire
+    const inChargeId = lesson.substituteId ?? lesson.teacherId;
+    const inChargeUser = lesson.substituteId ? lesson.substitute : lesson.teacher;
+    if (!inChargeId || !inChargeUser || lesson.isCancelled) continue;
 
-    const name = formatTeacherName(lesson.teacher.firstName, lesson.teacher.lastName);
+    const name = formatTeacherName(inChargeUser.firstName, inChargeUser.lastName);
 
-    let entry = teacherLessonsMap.get(lesson.teacherId);
+    let entry = teacherLessonsMap.get(inChargeId);
     if (!entry) {
       entry = { name, realizedIntervals: [], plannedIntervals: [] };
-      teacherLessonsMap.set(lesson.teacherId, entry);
+      teacherLessonsMap.set(inChargeId, entry);
     }
 
     const interval = { start: lesson.startTime.getTime(), end: lesson.endTime.getTime() };

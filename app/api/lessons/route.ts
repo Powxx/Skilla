@@ -7,6 +7,7 @@ import { getServerSession } from "next-auth/next";
 import { authOptions } from "@/lib/auth-options";
 import { hasAdminPermission, permissionDeniedMessage } from "@/lib/authz";
 import { createNotification, checkEventEnabled, notifyClass } from "@/lib/notifications";
+import { lessonInChargeTeacherId } from "@/lib/teacher-access";
 
 export async function GET(request: Request) {
   const session = await getServerSession(authOptions);
@@ -240,8 +241,12 @@ export async function PUT(request: Request) {
         where: { id },
         select: { teacherId: true, substituteId: true }
       });
-      if (lesson?.teacherId !== session.user.id && lesson?.substituteId !== session.user.id) {
-        return NextResponse.json({ error: "Vous ne pouvez modifier que vos propres cours" }, { status: 403 });
+      // En cas de remplacement, seul le remplaçant peut renseigner le cahier de texte et les devoirs
+      if (!lesson || lessonInChargeTeacherId(lesson) !== session.user.id) {
+        return NextResponse.json(
+          { error: lesson?.substituteId ? "Ce cours fait l'objet d'un remplacement : seul le remplaçant peut le modifier." : "Vous ne pouvez modifier que vos propres cours" },
+          { status: 403 }
+        );
       }
       
       // Teachers can only update summary and homework

@@ -678,7 +678,7 @@ export default function AdvancedPlanningClient({ classes, teachers, subjects, ro
     
     if (!viewFilter.id) return true;
     if (viewFilter.type === 'class') return e.extendedProps.classId === viewFilter.id;
-    if (viewFilter.type === 'teacher') return e.extendedProps.teacherId === viewFilter.id;
+    if (viewFilter.type === 'teacher') return e.extendedProps.teacherId === viewFilter.id || e.extendedProps.substituteId === viewFilter.id;
     if (viewFilter.type === 'room') return e.extendedProps.roomId === viewFilter.id;
     return true;
   });
@@ -708,7 +708,10 @@ export default function AdvancedPlanningClient({ classes, teachers, subjects, ro
     events.forEach(e => {
       if (e.extendedProps?.type === 'break' || e.extendedProps?.type === 'holiday' || e.extendedProps?.type === 'holiday-label') return;
       
-      const tName = e.extendedProps?.teacher;
+      // Un cours remplacé est compté au remplaçant, jamais au titulaire
+      const tName = e.extendedProps?.substituteId
+        ? e.extendedProps?.substitute
+        : e.extendedProps?.teacher;
       if (!tName) return;
 
       const start = typeof e.start === 'string' ? parseISO(e.start).getTime() : new Date(e.start).getTime();
