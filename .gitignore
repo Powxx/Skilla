@@ -41,3 +41,22 @@ yarn-error.log*
 next-env.d.ts
 
 /app/generated/prisma
+
+# capacitor / android (fichiers générés et secrets locaux)
+/android/.gradle/
+/android/build/
+/android/app/build/
+/android/app/release/
+/android/capacitor-cordova-android-plugins/
+/android/.idea/
+/android/local.properties
+/android/keystore.properties
+*.jks
+*.keystore
+
+# capacitor / ios (fichiers générés)
+/ios/App/Pods/
+/ios/App/build/
+/ios/DerivedData/
+/ios/App/App/public/
+xcuserdata/
