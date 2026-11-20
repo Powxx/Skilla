@@ -689,7 +689,8 @@ export default function AdvancedPlanningClient({ classes, teachers, subjects, ro
     
     // 1. Calculer les heures par classe (somme simple)
     events.forEach(e => {
-      if (e.extendedProps?.type === 'break' || e.extendedProps?.type === 'holiday' || e.extendedProps?.type === 'holiday-label') return;
+      // Pauses, vacances et cours annulés ne comptent pas dans le récapitulatif des heures
+      if (e.extendedProps?.type === 'break' || e.extendedProps?.type === 'holiday' || e.extendedProps?.type === 'holiday-label' || e.extendedProps?.isCancelled) return;
       
       const start = typeof e.start === 'string' ? parseISO(e.start) : new Date(e.start);
       const end = typeof e.end === 'string' ? parseISO(e.end) : new Date(e.end);
@@ -706,7 +707,8 @@ export default function AdvancedPlanningClient({ classes, teachers, subjects, ro
     const teacherIntervals: { [key: string]: { start: number; end: number }[] } = {};
     
     events.forEach(e => {
-      if (e.extendedProps?.type === 'break' || e.extendedProps?.type === 'holiday' || e.extendedProps?.type === 'holiday-label') return;
+      // Pauses, vacances et cours annulés ne comptent pas dans le récapitulatif des heures
+      if (e.extendedProps?.type === 'break' || e.extendedProps?.type === 'holiday' || e.extendedProps?.type === 'holiday-label' || e.extendedProps?.isCancelled) return;
       
       // Un cours remplacé est compté au remplaçant, jamais au titulaire
       const tName = e.extendedProps?.substituteId
