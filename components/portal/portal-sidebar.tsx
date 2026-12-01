@@ -3,7 +3,6 @@
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { getUnreadChatCount } from "@/app/actions/chat";
 import { 
   LayoutDashboard, 
   Calendar, 
@@ -65,9 +64,13 @@ export default function PortalSidebar({ variant, resolvedChildId, schoolName = "
     let isMounted = true;
     const updateCount = () => {
       if (typeof document !== "undefined" && document.hidden) return;
-      getUnreadChatCount().then(c => {
-        if (isMounted) setUnreadChatCount(c);
-      }).catch(() => {});
+      // Route GET plutôt que server action : le polling ne bloque pas la file des actions utilisateur
+      fetch("/api/notifications/summary?scope=chat", { cache: "no-store" })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (isMounted && data) setUnreadChatCount(data.unreadChatCount ?? 0);
+        })
+        .catch(() => {});
     };
     updateCount();
     const interval = setInterval(updateCount, 25000);
@@ -119,6 +122,7 @@ export default function PortalSidebar({ variant, resolvedChildId, schoolName = "
         { href: "/prof/devoirs", label: "Devoirs", icon: BookMarked },
         { href: "/prof/appel", label: "Appel", icon: Clock },
         { href: "/prof/notes", label: "Notes", icon: GraduationCap },
+        { href: "/prof/bulletins", label: "Bulletins", icon: FileText },
         { href: "/prof/livret", label: "Livret", icon: BookOpen },
         { href: "/prof/notifications", label: "Notifications", icon: FileText },
         { href: "/prof/sanctions", label: "Sanctions", icon: ShieldAlert },

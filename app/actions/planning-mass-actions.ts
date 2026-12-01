@@ -7,13 +7,23 @@ import { hasAdminPermission, permissionDeniedMessage } from "@/lib/authz";
 import { revalidatePath } from "next/cache";
 import { addWeeks, isSameDay, setHours, setMinutes } from "date-fns";
 
-export async function massDeleteLessons(afterDateStr: string) {
+export async function massDeleteLessons(afterDateStr: string, force: boolean = false) {
   const session = await getServerSession(authOptions);
   if (!hasAdminPermission(session?.user, "canManagePlanning")) {
     throw new Error(permissionDeniedMessage("canManagePlanning"));
   }
 
   const afterDate = new Date(afterDateStr);
+
+  // Garde-fou : supprimer un cours efface aussi son appel (absences, retards, justifications).
+  if (!force) {
+    const withRollCall = await prisma.lesson.count({
+      where: { startTime: { gte: afterDate }, attendances: { some: {} } },
+    });
+    if (withRollCall > 0) {
+      return { success: false as const, needsConfirm: true as const, withRollCall, count: 0 };
+    }
+  }
 
   // Supprimer d'abord les demandes de remplacement liées
   await prisma.substitutionRequest.deleteMany({
@@ -35,7 +45,7 @@ export async function massDeleteLessons(afterDateStr: string) {
   });
 
   revalidatePath("/admin/planning");
-  return { success: true, count };
+  return { success: true as const, count };
 }
 
 export async function massDuplicateLessons(

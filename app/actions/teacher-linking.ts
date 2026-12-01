@@ -58,7 +58,7 @@ export async function linkAdminToTeacher(teacherId: string | null) {
 
   if (teacherId) {
     const teacher = await prisma.user.findFirst({
-      where: { id: teacherId, role: "TEACHER" }
+      where: { id: teacherId, role: "TEACHER", deletedAt: null }
     });
     if (!teacher) {
       return { ok: false, error: "Professeur introuvable." };

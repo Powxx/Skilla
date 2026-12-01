@@ -1,17 +1,30 @@
 "use server";
 
 import prisma from "@/lib/prisma";
+import { after } from "next/server";
 import { getServerSession } from "next-auth/next";
 import { authOptions } from "@/lib/auth-options";
-import { revalidatePath } from "next/cache";
 import { AttendanceStatus } from "@prisma/client";
 import { createNotification, checkEventEnabled } from "@/lib/notifications";
-import { getDispensedStudentIds, isStudentDispensed, DISPENSED_ERROR } from "@/lib/dispensations";
+import { getDispensedStudentIds, DISPENSED_ERROR } from "@/lib/dispensations";
 
-async function lessonSubjectId(lessonId: string) {
-  const l = await prisma.lesson.findUnique({ where: { id: lessonId }, select: { subjectId: true } });
-  return l?.subjectId ?? null;
+/**
+ * Vérifie en une seule requête que l'élève n'est pas dispensé de la matière du cours.
+ */
+async function isDispensedForLesson(lessonId: string, studentId: string) {
+  const row = await prisma.dispensation.findFirst({
+    where: { studentId, subject: { lessons: { some: { id: lessonId } } } },
+    select: { id: true },
+  });
+  return Boolean(row);
 }
+
+// NB : les actions de ce fichier n'appellent volontairement PAS revalidatePath.
+// Dans une Server Action, n'importe quel revalidatePath force Next à recalculer la page
+// courante (/admin/absences : 250 cours + élèves + émargements) avant de répondre, ce qui
+// rendait la justification d'absence très lente, voire en échec (timeout). La page gère
+// son état localement (mises à jour optimistes) et les autres pages concernées sont
+// dynamiques : elles relisent la base à chaque navigation.
 
 async function requireAdmin() {
   const session = await getServerSession(authOptions);
@@ -257,9 +270,7 @@ export async function finalizeLessonAttendance(
     }
   });
 
-  revalidatePath("/admin/absences");
-  revalidatePath("/admin/dashboard");
-  return { ok: true };
+  return { ok: true as const };
 }
 
 /**
@@ -272,7 +283,7 @@ export async function finalizeMultipleLessonsAttendance(
   await requireAdmin();
 
   if (!lessonIds || lessonIds.length === 0) {
-    return { ok: true, count: 0 };
+    return { ok: true as const, count: 0 };
   }
 
   const result = await prisma.lesson.updateMany({
@@ -284,10 +295,10 @@ export async function finalizeMultipleLessonsAttendance(
     }
   });
 
-  revalidatePath("/admin/absences");
-  revalidatePath("/admin/dashboard");
-  return { ok: true, count: result.count };
+  return { ok: true as const, count: result.count };
 }
+
+export type AdminAttendanceResult = { ok: true } | { ok: false; error: string };
 
 /**
  * Met à jour ou crée le statut d'émargement d'un élève pour un cours.
@@ -299,75 +310,84 @@ export async function updateStudentAttendance(
   lateDuration?: number,
   reason?: string | null,
   isConfirmed?: boolean
-) {
+): Promise<AdminAttendanceResult> {
   await requireAdmin();
 
-  if (await isStudentDispensed(studentId, await lessonSubjectId(lessonId))) {
+  if (await isDispensedForLesson(lessonId, studentId)) {
     return { ok: false, error: DISPENSED_ERROR };
   }
 
-  const existing = await prisma.attendance.findFirst({
-    where: { lessonId, studentId }
-  });
-
-  const updateData: any = {
+  const computedLate = status === "LATE" ? (lateDuration || 15) : null;
+  const updateData: {
+    status: AttendanceStatus;
+    lateDuration: number | null;
+    reason?: string | null;
+    isConfirmed?: boolean;
+  } = {
     status: status as AttendanceStatus,
-    lateDuration: status === "LATE" ? (lateDuration || 15) : null,
+    lateDuration: computedLate,
   };
   if (reason !== undefined) updateData.reason = reason;
   if (isConfirmed !== undefined) updateData.isConfirmed = isConfirmed;
 
-  if (existing) {
-    await prisma.attendance.update({
-      where: { id: existing.id },
-      data: updateData
-    });
-  } else {
-    await prisma.attendance.create({
-      data: {
-        lessonId,
-        studentId,
-        status: status as AttendanceStatus,
-        lateDuration: status === "LATE" ? (lateDuration || 15) : null,
-        reason: reason || null,
-        isConfirmed: isConfirmed ?? false
-      }
-    });
-  }
-
-  // Marque la leçon comme validée
-  await prisma.lesson.update({
-    where: { id: lessonId },
-    data: { isAttendanceValidated: true }
-  });
-
-  // Déclencher alerte si absence
-  if (status === "ABSENT") {
-    const isAbsenceEnabled = await checkEventEnabled("ABSENCE_ALERT");
-    if (isAbsenceEnabled) {
-      const student = await prisma.user.findUnique({
-        where: { id: studentId },
-        include: { responsibles: true, studentContracts: { include: { tutor: true } } }
-      });
-      if (student) {
-        const targets = [student.id, ...student.responsibles.map(r => r.id), ...student.studentContracts.map(c => c.tutorId)];
-        for (const targetId of targets) {
-          createNotification({
-            userId: targetId,
-            title: "Alerte Absence (Admin)",
-            message: `Une absence a été enregistrée pour ${formatStudentName(student.firstName, student.lastName)}.`,
-            type: "WARNING",
-            link: student.role === "STUDENT" ? "/student/absences" : undefined
-          }).catch(e => console.error(e));
+  try {
+    await prisma.$transaction([
+      prisma.attendance.upsert({
+        where: { lessonId_studentId: { lessonId, studentId } },
+        update: updateData,
+        create: {
+          lessonId,
+          studentId,
+          status: status as AttendanceStatus,
+          lateDuration: computedLate,
+          reason: reason || null,
+          isConfirmed: isConfirmed ?? false
         }
-      }
-    }
+      }),
+      // Marque la leçon comme validée
+      prisma.lesson.update({
+        where: { id: lessonId },
+        data: { isAttendanceValidated: true }
+      }),
+    ]);
+  } catch (error) {
+    console.error("Erreur mise à jour émargement (admin):", error);
+    return { ok: false, error: "Impossible d'enregistrer la présence. Réessayez." };
   }
 
-  revalidatePath("/admin/absences");
-  revalidatePath("/admin/dashboard");
-  revalidatePath("/prof/appel");
+  // Alerte absence : envoyée sans bloquer la réponse
+  if (status === "ABSENT") {
+    after(() => sendAdminAbsenceAlert(studentId).catch((e) => console.error(e)));
+  }
+
   return { ok: true };
+}
+
+async function sendAdminAbsenceAlert(studentId: string) {
+  const isAbsenceEnabled = await checkEventEnabled("ABSENCE_ALERT");
+  if (!isAbsenceEnabled) return;
+  const student = await prisma.user.findUnique({
+    where: { id: studentId },
+    select: {
+      id: true,
+      firstName: true,
+      lastName: true,
+      role: true,
+      responsibles: { select: { id: true } },
+      studentContracts: { select: { tutorId: true } }
+    }
+  });
+  if (!student) return;
+  const targets = [student.id, ...student.responsibles.map(r => r.id), ...student.studentContracts.map(c => c.tutorId)];
+  await Promise.all(targets.map((targetId) =>
+    createNotification({
+      userId: targetId,
+      title: "Alerte Absence (Admin)",
+      message: `Une absence a été enregistrée pour ${formatStudentName(student.firstName, student.lastName)}.`,
+      type: "WARNING",
+      link: student.role === "STUDENT" ? "/student/absences" : undefined
+    }).catch(e => console.error(e))
+  ));
 }
 
 /**
@@ -377,24 +397,17 @@ export async function toggleConfirmAttendance(
   lessonId: string,
   studentId: string,
   isConfirmed: boolean
-) {
+): Promise<AdminAttendanceResult> {
   await requireAdmin();
 
-  const existing = await prisma.attendance.findFirst({
-    where: { lessonId, studentId }
-  });
-
-  if (!existing) {
-    return { ok: false, error: "Émargement introuvable" };
-  }
-
-  await prisma.attendance.update({
-    where: { id: existing.id },
+  const { count } = await prisma.attendance.updateMany({
+    where: { lessonId, studentId },
     data: { isConfirmed }
   });
 
-  revalidatePath("/admin/absences");
-  revalidatePath("/admin/dashboard");
+  if (count === 0) {
+    return { ok: false, error: "Émargement introuvable" };
+  }
   return { ok: true };
 }
 
@@ -407,49 +420,42 @@ export async function updateAttendanceJustification(
   reason: string,
   status: "EXCUSED" | "ABSENT" = "EXCUSED",
   isConfirmed: boolean = true
-) {
+): Promise<AdminAttendanceResult> {
   await requireAdmin();
 
-  if (await isStudentDispensed(studentId, await lessonSubjectId(lessonId))) {
+  if (await isDispensedForLesson(lessonId, studentId)) {
     return { ok: false, error: DISPENSED_ERROR };
   }
 
-  const existing = await prisma.attendance.findFirst({
-    where: { lessonId, studentId }
-  });
-
-  if (existing) {
-    await prisma.attendance.update({
-      where: { id: existing.id },
-      data: {
-        status: status as AttendanceStatus,
-        reason,
-        isConfirmed
-      }
-    });
-  } else {
-    await prisma.attendance.create({
-      data: {
-        lessonId,
-        studentId,
-        status: status as AttendanceStatus,
-        reason,
-        isConfirmed
-      }
-    });
+  try {
+    await prisma.$transaction([
+      prisma.attendance.upsert({
+        where: { lessonId_studentId: { lessonId, studentId } },
+        update: { status: status as AttendanceStatus, reason, isConfirmed, lateDuration: null },
+        create: { lessonId, studentId, status: status as AttendanceStatus, reason, isConfirmed }
+      }),
+      prisma.lesson.update({
+        where: { id: lessonId },
+        data: { isAttendanceValidated: true }
+      }),
+    ]);
+  } catch (error) {
+    console.error("Erreur justification absence:", error);
+    return { ok: false, error: "Impossible d'enregistrer la justification. Réessayez." };
   }
 
-  revalidatePath("/admin/absences");
-  revalidatePath("/admin/dashboard");
   return { ok: true };
 }
 
-export async function markAllStudentsPresent(lessonId: string) {
+export async function markAllStudentsPresent(lessonId: string): Promise<AdminAttendanceResult> {
   await requireAdmin();
 
   const lesson = await prisma.lesson.findUnique({
     where: { id: lessonId },
-    include: { class: { include: { students: { where: { isActive: true } } } } }
+    select: {
+      subjectId: true,
+      class: { select: { students: { where: { isActive: true }, select: { id: true } } } }
+    }
   });
 
   if (!lesson || !lesson.class) {
@@ -460,64 +466,52 @@ export async function markAllStudentsPresent(lessonId: string) {
     lesson.subjectId,
     lesson.class.students.map((s) => s.id)
   );
-  const students = lesson.class.students.filter((s) => !dispensedIds.has(s.id));
+  const studentIds = lesson.class.students.map((s) => s.id).filter((id) => !dispensedIds.has(id));
 
-  for (const s of students) {
-    const existing = await prisma.attendance.findFirst({
-      where: { studentId: s.id, lessonId }
-    });
-    if (existing) {
-      await prisma.attendance.update({
-        where: { id: existing.id },
-        data: { status: "PRESENT" }
-      });
-    } else {
-      await prisma.attendance.create({
-        data: { studentId: s.id, lessonId, status: "PRESENT" }
-      });
-    }
-  }
+  await prisma.$transaction([
+    prisma.attendance.updateMany({
+      where: { lessonId, studentId: { in: studentIds } },
+      data: { status: "PRESENT", lateDuration: null }
+    }),
+    prisma.attendance.createMany({
+      data: studentIds.map((studentId) => ({ studentId, lessonId, status: "PRESENT" as AttendanceStatus })),
+      skipDuplicates: true
+    }),
+    prisma.lesson.update({
+      where: { id: lessonId },
+      data: { isAttendanceValidated: true }
+    }),
+  ]);
 
-  await prisma.lesson.update({
-    where: { id: lessonId },
-    data: { isAttendanceValidated: true }
-  });
-
-  revalidatePath("/admin/absences");
   return { ok: true };
 }
 
 /**
  * Permet à un administrateur de rajouter un élève spécifique à une carte de cours.
  */
-export async function addStudentToCourseCard(lessonId: string, studentId: string, status: "PRESENT" | "ABSENT" | "LATE" | "EXCUSED" = "PRESENT") {
+export async function addStudentToCourseCard(
+  lessonId: string,
+  studentId: string,
+  status: "PRESENT" | "ABSENT" | "LATE" | "EXCUSED" = "PRESENT"
+): Promise<AdminAttendanceResult> {
   await requireAdmin();
 
-  if (await isStudentDispensed(studentId, await lessonSubjectId(lessonId))) {
+  if (await isDispensedForLesson(lessonId, studentId)) {
     return { ok: false, error: DISPENSED_ERROR };
   }
 
-  const existing = await prisma.attendance.findFirst({
-    where: { studentId, lessonId }
-  });
+  await prisma.$transaction([
+    prisma.attendance.upsert({
+      where: { lessonId_studentId: { lessonId, studentId } },
+      update: { status: status as AttendanceStatus },
+      create: { studentId, lessonId, status: status as AttendanceStatus }
+    }),
+    prisma.lesson.update({
+      where: { id: lessonId },
+      data: { isAttendanceValidated: true }
+    }),
+  ]);
 
-  if (existing) {
-    await prisma.attendance.update({
-      where: { id: existing.id },
-      data: { status: status as AttendanceStatus }
-    });
-  } else {
-    await prisma.attendance.create({
-      data: { studentId, lessonId, status: status as AttendanceStatus }
-    });
-  }
-
-  await prisma.lesson.update({
-    where: { id: lessonId },
-    data: { isAttendanceValidated: true }
-  });
-
-  revalidatePath("/admin/absences");
   return { ok: true };
 }
 
@@ -546,7 +540,6 @@ export async function createAdminLessonRollCall(data: {
     }
   });
 
-  revalidatePath("/admin/absences");
   return { ok: true, lessonId: lesson.id };
 }
 

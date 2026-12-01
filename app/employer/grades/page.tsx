@@ -4,6 +4,7 @@ import GradesBody from "@/components/student/grades-body";
 import { authOptions } from "@/lib/auth-options";
 import { resolveTutorStudentId } from "@/lib/employer-access";
 import prisma from "@/lib/prisma";
+import { getVisibleReportCardSemesterIds } from "@/lib/report-cards";
 
 export const metadata = {
   title: "Notes de l'alternant — Entreprise",
@@ -60,13 +61,18 @@ export default async function EmployerGradesPage({
   if (!student) {
     redirect("/employer");
   }
-  
+
+  const visibleSemesterIds = await getVisibleReportCardSemesterIds(student.classId);
+  const visibleStudent = {
+    ...student,
+    reportCards: student.reportCards.filter((rc) => visibleSemesterIds.has(rc.semesterId)),
+  };
+
   return (
     <GradesBody
-      student={student as any}
+      student={visibleStudent as any}
       subjectsFromDb={subjectsFromDb}
       semesters={semesters as any}
-      reportCardsVisible={student.class?.reportCardsVisible ?? true}
       contextNote="Vue entreprise : suivi pédagogique de l'alternant."
     />
   );

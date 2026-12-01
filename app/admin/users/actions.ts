@@ -416,7 +416,18 @@ export async function updateUser(input: {
   return { ok: true };
 }
 
-export async function deleteUserSafe(userId: string): Promise<MutationResult> {
+/**
+ * Supprime un compte depuis la gestion des utilisateurs.
+ *
+ * - Professeur (ou tout compte ayant un historique pédagogique : cours donnés ou remplacés, notes
+ *   saisies, appréciations, sanctions données) : le compte est **archivé** — désactivé, anonymisé
+ *   (identifiants, mot de passe et coordonnées effacés) et masqué de l'application, mais son nom reste
+ *   affiché dans l'historique (cours, devoirs, notes, émargements, heures RH…).
+ * - Autres comptes : suppression définitive avec nettoyage des données associées.
+ */
+export async function deleteUserSafe(
+  userId: string,
+): Promise<MutationResult<{ archived: boolean; unassignedLessons: number }>> {
   const session = await requireAdmin();
   if (!session) return { ok: false, error: USERS_PERMISSION_DENIED };
 
@@ -431,18 +442,23 @@ export async function deleteUserSafe(userId: string): Promise<MutationResult> {
   try {
     const existing = await prisma.user.findUnique({
       where: { id: userId },
-      include: {
-        studentProfile: true, 
-        contract: true, 
+      select: {
+        id: true,
+        role: true,
+        deletedAt: true,
         _count: {
           select: {
-            lessons: true, 
+            lessons: true,
+            substitutions: true,
+            assignedGrades: true,
+            authoredSubjectAppraisals: true,
+            givenSanctions: true,
           },
         },
       },
     });
 
-    if (!existing) {
+    if (!existing || existing.deletedAt) {
       return { ok: false, error: "Utilisateur introuvable." };
     }
 
@@ -450,19 +466,22 @@ export async function deleteUserSafe(userId: string): Promise<MutationResult> {
       return { ok: false, error: SUPER_ADMIN_FORBIDDEN };
     }
 
-    if (existing.contract && existing._count?.lessons > 0) {
-      return {
-        ok: false,
-        error: "Ce professeur a encore des cours planifiés : suppression impossible.",
-      };
-    }
-
-    const adminCount = await prisma.user.count({ where: { role: Role.ADMIN } });
+    const adminCount = await prisma.user.count({ where: { role: Role.ADMIN, deletedAt: null } });
     if (existing.role === Role.ADMIN && adminCount <= 1) {
       return {
         ok: false,
         error: "Impossible de supprimer le dernier administrateur.",
       };
+    }
+
+    const c = existing._count;
+    const hasTeachingHistory =
+      c.lessons + c.substitutions + c.assignedGrades + c.authoredSubjectAppraisals + c.givenSanctions > 0;
+
+    if (existing.role === Role.TEACHER || hasTeachingHistory) {
+      const unassignedLessons = await archiveUser(userId);
+      revalidatePath("/admin/users");
+      return { ok: true, data: { archived: true, unassignedLessons } };
     }
 
     await prisma.$transaction(async (tx) => {
@@ -561,7 +580,7 @@ export async function deleteUserSafe(userId: string): Promise<MutationResult> {
     });
 
     revalidatePath("/admin/users");
-    return { ok: true };
+    return { ok: true, data: { archived: false, unassignedLessons: 0 } };
   } catch (error) {
     console.error("Erreur lors de la suppression de l'utilisateur:", error);
     return {
@@ -569,6 +588,75 @@ export async function deleteUserSafe(userId: string): Promise<MutationResult> {
       error: error instanceof Error ? error.message : "Erreur lors de la suppression de l'utilisateur."
     };
   }
+}
+
+/**
+ * Archive un compte en conservant tout son historique (cours passés, devoirs donnés, notes saisies,
+ * appréciations, émargements, contrat RH, sanctions, messagerie…).
+ * Les cours à venir encore attribués au compte sont laissés sans professeur pour être réaffectés.
+ * Retourne le nombre de cours à venir désassignés.
+ */
+async function archiveUser(userId: string): Promise<number> {
+  const now = new Date();
+  return prisma.$transaction(async (tx) => {
+    // Cours à venir : le planning conserve le créneau mais sans enseignant (à réaffecter).
+    const unassigned = await tx.lesson.updateMany({
+      where: { teacherId: userId, startTime: { gt: now } },
+      data: { teacherId: null },
+    });
+    await tx.lesson.updateMany({
+      where: { substituteId: userId, startTime: { gt: now } },
+      data: { substituteId: null },
+    });
+
+    // Demandes de remplacement encore en attente : plus personne pour les traiter.
+    await tx.substitutionRequest.deleteMany({
+      where: {
+        status: "PENDING",
+        OR: [{ originalTeacherId: userId }, { substituteTeacherId: userId }],
+      },
+    });
+
+    // Données purement « vivantes » du compte (aucune valeur historique).
+    await tx.teacherAvailability.deleteMany({ where: { teacherId: userId } });
+    await tx.pushSubscription.deleteMany({ where: { userId } });
+    await tx.notification.deleteMany({ where: { userId } });
+    await tx.scheduledNotification.deleteMany({
+      where: { status: "PENDING", OR: [{ senderId: userId }, { targetUserId: userId }] },
+    });
+    await tx.user.updateMany({
+      where: { linkedTeacherId: userId },
+      data: { linkedTeacherId: null },
+    });
+
+    // Compte désactivé et anonymisé : seuls le nom et le rôle restent pour l'affichage de l'historique.
+    await tx.user.update({
+      where: { id: userId },
+      data: {
+        deletedAt: now,
+        isActive: false,
+        email: null,
+        username: null,
+        password: null,
+        calendarToken: null,
+        phone: null,
+        address: null,
+        birthday: null,
+        lockedUntil: null,
+        failedLoginAttempts: 0,
+        linkedTeacherId: null,
+        canAccessLivrets: false,
+        canManageUsers: false,
+        canManageSettings: false,
+        canManagePlanning: false,
+        canManageRH: false,
+        canImpersonate: false,
+        isGeneralAdmin: false,
+      },
+    });
+
+    return unassigned.count;
+  });
 }
 
 export async function importUsersAction(users: Array<{

@@ -3,10 +3,9 @@
 import { useEffect, useState, useTransition } from "react";
 import { format } from "date-fns";
 import { fr } from "date-fns/locale";
-import { ShieldAlert, Search, CheckCheck } from "lucide-react";
+import { ShieldAlert, Search, CheckCheck, Lock } from "lucide-react";
 import {
   submitRollCall,
-  updateAttendanceStatus,
   getStudentsForRollCall,
   type RollCallStudent,
   type RollCallDispensedStudent,
@@ -29,6 +28,11 @@ export default function AppelClient({ initialLessons }: { initialLessons: any[] 
   const [loadErr, setLoadErr] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [doneIds, setDoneIds] = useState<string[]>([]);
+  // Élèves déjà traités par la vie scolaire (justifiés / confirmés) : non modifiables
+  const [lockedIds, setLockedIds] = useState<Set<string>>(new Set());
+  const [lockedReasons, setLockedReasons] = useState<Record<string, string | null>>({});
+  const [isFinalized, setIsFinalized] = useState(false);
+  const [hadExistingRoll, setHadExistingRoll] = useState(false);
   const [feedback, setFeedback] = useState<{
     type: "success" | "error";
     text: string;
@@ -42,17 +46,41 @@ export default function AppelClient({ initialLessons }: { initialLessons: any[] 
     setFeedback(null);
     setLoadErr(null);
     setQuery("");
+    setLockedIds(new Set());
+    setLockedReasons({});
+    setIsFinalized(false);
+    setHadExistingRoll(false);
 
     loadStudents(() => {
       void (async () => {
         try {
-          const res = await getStudentsForRollCall(lesson.classId, lesson.subjectId || null);
+          const res = await getStudentsForRollCall(lesson.classId, lesson.subjectId || null, lesson.id);
           setStudents(res.students);
           setDispensedStudents(res.dispensedStudents);
-          setStates(initStates(res.students.map((r) => r.id)));
-          setLateDurations({});
+
+          // Repart de l'appel déjà enregistré (s'il existe) plutôt que de « tous présents »
+          const nextStates = initStates(res.students.map((r) => r.id));
+          const nextLate: Record<string, number> = {};
+          const nextLocked = new Set<string>();
+          const nextReasons: Record<string, string | null> = {};
+          for (const st of res.students) {
+            const ex = res.existing[st.id];
+            if (!ex) continue;
+            nextStates[st.id] = ex.status;
+            if (ex.status === "late" && ex.lateDuration) nextLate[st.id] = ex.lateDuration;
+            if (ex.locked) {
+              nextLocked.add(st.id);
+              nextReasons[st.id] = ex.reason;
+            }
+          }
+          setStates(nextStates);
+          setLateDurations(nextLate);
+          setLockedIds(nextLocked);
+          setLockedReasons(nextReasons);
+          setIsFinalized(res.isFinalized);
+          setHadExistingRoll(Object.keys(res.existing).length > 0);
         } catch {
-          setLoadErr("Impossible de charger les élèves.");
+          setLoadErr("Impossible de charger les élèves. Vérifiez votre connexion et réessayez.");
           setStudents([]);
           setDispensedStudents([]);
           setStates({});
@@ -63,6 +91,7 @@ export default function AppelClient({ initialLessons }: { initialLessons: any[] 
 
 
   const setPresence = (studentId: string, next: PresenceState) => {
+    if (isFinalized || lockedIds.has(studentId)) return;
     setStates((prev) => ({
       ...prev,
       [studentId]: prev[studentId] === next ? "present" : next,
@@ -72,6 +101,7 @@ export default function AppelClient({ initialLessons }: { initialLessons: any[] 
 
   // Un appui sur la ligne fait défiler : présent → absent → retard → présent
   const cyclePresence = (studentId: string) => {
+    if (isFinalized || lockedIds.has(studentId)) return;
     const cur = states[studentId] || "present";
     const next: PresenceState =
       cur === "present" ? "absent" : cur === "absent" ? "late" : "present";
@@ -86,8 +116,22 @@ export default function AppelClient({ initialLessons }: { initialLessons: any[] 
   };
 
   const resetAllPresent = () => {
-    setStates(initStates(students.map((r) => r.id)));
-    setLateDurations({});
+    if (isFinalized) return;
+    // Les élèves traités par la vie scolaire gardent leur statut
+    setStates((prev) => {
+      const next = initStates(students.map((r) => r.id));
+      lockedIds.forEach((id) => {
+        if (prev[id]) next[id] = prev[id];
+      });
+      return next;
+    });
+    setLateDurations((prev) => {
+      const next: Record<string, number> = {};
+      lockedIds.forEach((id) => {
+        if (prev[id] !== undefined) next[id] = prev[id];
+      });
+      return next;
+    });
     setFeedback(null);
   };
 
@@ -116,34 +160,30 @@ export default function AppelClient({ initialLessons }: { initialLessons: any[] 
       }).then((res) => {
         if (res.ok) {
           setDoneIds((prev) => [...prev, selectedLesson.id]);
+          setHadExistingRoll(true);
+          const base = res.created === 0
+            ? (hadExistingRoll ? "Appel mis à jour — tous présents." : "Appel validé — tous présents.")
+            : `${hadExistingRoll ? "Appel mis à jour : " : ""}${res.created} absence(s)/retard(s) enregistré(s).`;
           setFeedback({
             type: "success",
-            text: res.created === 0
-                ? "Appel validé — tous présents."
-                : `${res.created} absence(s)/retard(s) enregistré(s).`,
+            text: res.locked > 0
+              ? `${base} ${res.locked} élève(s) déjà traité(s) par la vie scolaire n'ont pas été modifié(s).`
+              : base,
           });
           // Scroll to top to see feedback
           window.scrollTo({ top: 0, behavior: 'smooth' });
         } else {
           setFeedback({ type: "error", text: res.error });
+          if (res.error.includes("clôturé")) setIsFinalized(true);
         }
+      }).catch(() => {
+        setFeedback({
+          type: "error",
+          text: "Connexion perdue : l'appel n'a peut-être pas été enregistré. Vérifiez votre connexion et validez à nouveau.",
+        });
       });
     });
   };
-
-  const handleToggleJustification = async (attendanceId: string, currentStatus: string) => {
-    const nextStatus = currentStatus === "ABSENT" ? "EXCUSED" : "ABSENT";
-    const res = await updateAttendanceStatus(attendanceId, nextStatus);
-    if (!res.ok) {
-        alert("Erreur: " + res.error);
-    } else {
-        // Rafraîchir les données ou mettre à jour l'état local
-        window.location.reload(); 
-    }
-  };
-
-// ... dans le rendu de la liste ...
-// Dans la boucle `students.map`, après avoir vérifié si `selectedLesson` a déjà des `attendances` ...
 
   if (!selectedLesson) {
     return (
@@ -214,6 +254,16 @@ export default function AppelClient({ initialLessons }: { initialLessons: any[] 
         </div>
       )}
 
+      {isFinalized && (
+        <div className="p-4 rounded-2xl bg-slate-100 border border-slate-200 text-slate-700 text-sm flex items-start gap-3">
+          <Lock className="h-4 w-4 mt-0.5 shrink-0" />
+          <p>
+            <span className="font-bold text-slate-900">Appel clôturé par la vie scolaire.</span>{" "}
+            Il est affiché en lecture seule. Contactez l&apos;administration pour toute correction.
+          </p>
+        </div>
+      )}
+
       {dispensedStudents.length > 0 && (
         <div className="p-4 rounded-2xl bg-amber-50/80 border border-amber-200 text-amber-900 text-xs flex items-start gap-3 shadow-xs">
           <div className="p-2 rounded-xl bg-amber-100 text-amber-800 shrink-0">
@@ -262,7 +312,8 @@ export default function AppelClient({ initialLessons }: { initialLessons: any[] 
             <button
               type="button"
               onClick={resetAllPresent}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-700 hover:bg-emerald-100"
+              disabled={isFinalized}
+              className="disabled:opacity-50 inline-flex items-center gap-1.5 rounded-lg bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-700 hover:bg-emerald-100"
             >
               <CheckCheck className="h-4 w-4" /> Tous présents
             </button>
@@ -279,14 +330,16 @@ export default function AppelClient({ initialLessons }: { initialLessons: any[] 
               })
               .map((s) => {
               const st = states[s.id] || "present";
+              const isLocked = isFinalized || lockedIds.has(s.id);
 
               return (
                 <li key={s.id} className={`flex items-center justify-between gap-3 px-4 sm:px-6 py-3 sm:py-4 transition ${st === "absent" ? "bg-red-50/40" : st === "late" ? "bg-orange-50/40" : "hover:bg-slate-50/50"}`}>
                   <button
                     type="button"
                     onClick={() => cyclePresence(s.id)}
-                    className="flex flex-1 items-center gap-2.5 sm:gap-3 min-w-0 text-left"
-                    title="Appuyer pour changer : présent → absent → retard"
+                    disabled={isLocked}
+                    className="flex flex-1 items-center gap-2.5 sm:gap-3 min-w-0 text-left disabled:cursor-default"
+                    title={isLocked ? "Statut verrouillé" : "Appuyer pour changer : présent → absent → retard"}
                   >
                     <div className="h-8 w-8 rounded-full bg-slate-100 flex items-center justify-center text-xs font-bold text-slate-500 shrink-0">
                       {s.user.lastName?.[0]}{s.user.firstName?.[0]}
@@ -297,9 +350,20 @@ export default function AppelClient({ initialLessons }: { initialLessons: any[] 
                       </p>
                       <p className={`text-[10px] font-bold uppercase ${st === 'present' ? 'text-emerald-600' : st === 'absent' ? 'text-red-600' : st === 'excused' ? 'text-emerald-700' : 'text-orange-600'}`}>
                         {st === 'present' ? 'Présent' : st === 'absent' ? 'Absent' : st === 'excused' ? 'Justifié' : 'En retard'}
+                        {st === 'late' && lateDurations[s.id] ? ` (${lateDurations[s.id]} min)` : ''}
                       </p>
                     </div>
                   </button>
+                  {isLocked ? (
+                    <div className="flex items-center gap-1.5 shrink-0 text-right">
+                      <Lock className="h-3.5 w-3.5 text-slate-400" />
+                      <span className="text-[11px] font-semibold text-slate-500 max-w-[180px] truncate" title={lockedReasons[s.id] || undefined}>
+                        {lockedIds.has(s.id)
+                          ? `Traité par la vie scolaire${lockedReasons[s.id] ? ` — ${lockedReasons[s.id]}` : ""}`
+                          : "Appel clôturé"}
+                      </span>
+                    </div>
+                  ) : (
                   <div className="flex flex-wrap items-center justify-end gap-1.5 sm:gap-2 shrink-0">
                     <button
                       onClick={() => setPresence(s.id, st === "absent" ? "present" : "absent")}
@@ -364,6 +428,7 @@ export default function AppelClient({ initialLessons }: { initialLessons: any[] 
                       </div>
                     )}
                   </div>
+                  )}
                 </li>
               );
             })}
@@ -394,12 +459,16 @@ export default function AppelClient({ initialLessons }: { initialLessons: any[] 
               )}
               <button
                 onClick={handleValidate}
-                disabled={pendingSave || students.length === 0}
+                disabled={pendingSave || students.length === 0 || isFinalized}
                 className="px-8 py-3 bg-slate-900 text-white rounded-xl text-sm font-bold shadow-lg hover:bg-slate-800 transition transform active:scale-95 disabled:opacity-50 disabled:scale-100"
               >
                 {pendingSave
                   ? "Enregistrement..."
-                  : counts.absent + counts.late === 0
+                  : isFinalized
+                    ? "Appel clôturé"
+                    : hadExistingRoll
+                      ? "Mettre à jour l'appel"
+                      : counts.absent + counts.late === 0
                     ? "Valider : tous présents"
                     : "Valider l'appel définitif"}
               </button>

@@ -1,6 +1,7 @@
 import prisma from "@/lib/prisma";
 import { formatTeacherName, formatStudentName, formatUserName } from "@/lib/user-utils";
 import { QUALIOPI_ENABLED_KEY } from "@/lib/qualiopi";
+import { getGlobalSettings } from "@/app/actions/settings";
 import {
   subDays,
   startOfWeek,
@@ -358,7 +359,7 @@ export async function calculateAdminDashboardPayload(
       include: { schoolYear: { select: { name: true } } },
     }),
     prisma.class.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true } }),
-    prisma.globalSetting.findMany(),
+    getGlobalSettings(),
     prisma.schoolYear.findMany({ orderBy: { startDate: "desc" } }),
   ]);
 
@@ -415,15 +416,11 @@ export async function calculateAdminDashboardPayload(
   // 2. Agrégation des données par lots (optimisation du pool de connexions PgBouncer)
   const classesCount = classes.length;
 
+  // Les lots A, B et C sont indépendants : ils sont lancés ensemble (un seul aller-retour au lieu de trois).
+  // Prisma met en file d'attente les requêtes qui dépassent la taille du pool.
+
   // Lot A : Scolarité, notes, assiduité et évaluations
-  const [
-    teachersCount,
-    students,
-    grades,
-    attendances,
-    reportCards,
-    evaluations,
-  ] = await Promise.all([
+  const batchA = Promise.all([
     prisma.user.count({ where: { role: "TEACHER", isActive: true } }),
     prisma.user.findMany({
       where: studentWhere,
@@ -484,24 +481,8 @@ export async function calculateAdminDashboardPayload(
     }),
   ]);
 
-  const studentsCount = students.length;
-  const conductAtRisk = students.filter((s) => (s.conductPoints ?? 100) <= 50).length;
-  const twoDaysAgo = subDays(now, 2);
-  const unconfirmedAbsences = attendances.filter((a) => a.status === "ABSENT" && !a.isConfirmed);
-  const pendingJustificationsCount = unconfirmedAbsences.filter((a) => a.lesson.startTime >= twoDaysAgo).length;
-  const overdueAbsencesCount = unconfirmedAbsences.filter((a) => a.lesson.startTime < twoDaysAgo).length;
-
   // Lot B : Emploi du temps, charge annuelle professeurs et occupation des salles
-  const [
-    annualLessonsForTeachers,
-    allRecentLessons,
-    allSubjects,
-    rooms,
-    roomLessons,
-    periodLessonsForContent,
-    pendingRollCalls,
-    lessonsThisMonth,
-  ] = await Promise.all([
+  const batchB = Promise.all([
     prisma.lesson.findMany({
       where: {
         startTime: { gte: schoolYearStart },
@@ -578,16 +559,7 @@ export async function calculateAdminDashboardPayload(
   ]);
 
   // Lot C : Contrats alternance, vie scolaire, gouvernance et Qualiopi
-  const [
-    companyContracts,
-    disciplineEvents,
-    complaints,
-    surveys,
-    pendingMeetings,
-    pendingSubstitutions,
-    allActiveUsers,
-    sanctions,
-  ] = await Promise.all([
+  const batchC = Promise.all([
     prisma.companyContract.findMany({
       where: { endDate: { gte: now } },
       select: {
@@ -635,6 +607,37 @@ export async function calculateAdminDashboardPayload(
       include: { sanctionType: { select: { name: true } } },
     }),
   ]);
+
+  const [
+    [teachersCount, students, grades, attendances, reportCards, evaluations],
+    [
+      annualLessonsForTeachers,
+      allRecentLessons,
+      allSubjects,
+      rooms,
+      roomLessons,
+      periodLessonsForContent,
+      pendingRollCalls,
+      lessonsThisMonth,
+    ],
+    [
+      companyContracts,
+      disciplineEvents,
+      complaints,
+      surveys,
+      pendingMeetings,
+      pendingSubstitutions,
+      allActiveUsers,
+      sanctions,
+    ],
+  ] = await Promise.all([batchA, batchB, batchC]);
+
+  const studentsCount = students.length;
+  const conductAtRisk = students.filter((s) => (s.conductPoints ?? 100) <= 50).length;
+  const twoDaysAgo = subDays(now, 2);
+  const unconfirmedAbsences = attendances.filter((a) => a.status === "ABSENT" && !a.isConfirmed);
+  const pendingJustificationsCount = unconfirmedAbsences.filter((a) => a.lesson.startTime >= twoDaysAgo).length;
+  const overdueAbsencesCount = unconfirmedAbsences.filter((a) => a.lesson.startTime < twoDaysAgo).length;
 
   // 3. Calculs des KPIs principaux
   const studentIds = new Set(students.map((s) => s.id));

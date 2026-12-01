@@ -4,6 +4,7 @@ import { getServerSession } from "next-auth/next";
 import GradesBody from "@/components/student/grades-body";
 import { authOptions } from "@/lib/auth-options";
 import prisma from "@/lib/prisma";
+import { getVisibleReportCardSemesterIds } from "@/lib/report-cards";
 
 export const metadata = {
   title: "Mes notes",
@@ -59,14 +60,19 @@ export default async function StudentGradesPage({ searchParams }: { searchParams
     );
   }
 
-  // On passe les données au composant client 
+  const visibleSemesterIds = await getVisibleReportCardSemesterIds(student.classId);
+  const visibleStudent = {
+    ...student,
+    reportCards: student.reportCards.filter((rc) => visibleSemesterIds.has(rc.semesterId)),
+  };
+
+  // On passe les données au composant client
   // pour éviter les frictions de types TypeScript complexes au build
   return (
     <GradesBody 
-      student={student as any} 
+      student={visibleStudent as any} 
       subjectsFromDb={subjectsFromDb} 
       semesters={semesters as any}
-      reportCardsVisible={student.class?.reportCardsVisible ?? true}
     />
   );
 }

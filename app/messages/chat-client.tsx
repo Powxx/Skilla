@@ -35,10 +35,10 @@ export default function ChatClient() {
   // Polling intelligent : suspendu si l'onglet est masqué
   useEffect(() => {
     if (!selectedConversation?.id) return;
+    const conversationId = selectedConversation.id;
     const interval = setInterval(() => {
       if (typeof document !== "undefined" && document.hidden) return;
-      loadMessages(selectedConversation.id);
-      loadConversations();
+      pollChat(conversationId);
     }, 5000);
     return () => clearInterval(interval);
   }, [selectedConversation?.id]);
@@ -68,6 +68,27 @@ export default function ChatClient() {
       setConversations(data);
     } catch (err) {
       console.error("[loadConversations] Error:", err);
+    }
+  };
+
+  // Polling via une route GET : un seul aller-retour, sans server action ni revalidation de la page
+  const pollChat = async (conversationId: string) => {
+    try {
+      const res = await fetch(`/api/chat/poll?conversationId=${encodeURIComponent(conversationId)}`, { cache: "no-store" });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data.conversations) setConversations(data.conversations);
+      if (data.messages) {
+        // Évite un re-rendu (et un défilement forcé) quand rien n'a changé
+        setMessages((prev) => {
+          const sameLength = prev.length === data.messages.length;
+          const sameLast = prev[prev.length - 1]?.id === data.messages[data.messages.length - 1]?.id;
+          const sameRead = sameLength && prev.every((m, i) => m.isRead === data.messages[i]?.isRead);
+          return sameLength && sameLast && sameRead ? prev : data.messages;
+        });
+      }
+    } catch (err) {
+      console.error("[pollChat] Error:", err);
     }
   };
 

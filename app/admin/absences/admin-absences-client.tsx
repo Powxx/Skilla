@@ -177,6 +177,12 @@ export default function AdminAbsencesClient({
     l => l.isAttendanceValidated && l.absentCount === 0 && l.lateCount === 0
   ).length;
 
+  // Restaure une carte de cours telle qu'elle était avant une mise à jour optimiste qui a échoué
+  const restoreLesson = (snapshot?: LessonWithAttendancePayload) => {
+    if (!snapshot) return;
+    setLessons(prev => prev.map(l => (l.id === snapshot.id ? snapshot : l)));
+  };
+
   // Toggle card expansion
   const toggleExpand = (id: string) => {
     setExpandedCardId(prev => (prev === id ? null : id));
@@ -185,6 +191,7 @@ export default function AdminAbsencesClient({
   // Toggle Finalize Action
   const handleToggleFinalize = async (lessonId: string, newFinalized: boolean) => {
     const targetLesson = lessons.find(l => l.id === lessonId);
+    const snapshot = targetLesson;
     
     // Optimistic Update
     setLessons(prev => prev.map(l => {
@@ -210,14 +217,7 @@ export default function AdminAbsencesClient({
       await finalizeLessonAttendance(lessonId, newFinalized);
     } catch (e: any) {
       // Revert on error
-      setLessons(prev => prev.map(l => {
-        if (l.id !== lessonId) return l;
-        return {
-          ...l,
-          isAttendanceFinalized: !newFinalized,
-          attendanceFinalizedAt: !newFinalized ? new Date().toISOString() : null
-        };
-      }));
+      restoreLesson(snapshot);
       alert("Erreur lors de la mise à jour de l'appel : " + e.message);
     }
   };
@@ -255,6 +255,7 @@ export default function AdminAbsencesClient({
     }
 
     setBatchFinalizeLoading(true);
+    const snapshots = lessons.filter(l => cleanLessonIds.includes(l.id));
 
     // Optimistic Update
     setLessons(prev => prev.map(l => {
@@ -275,7 +276,8 @@ export default function AdminAbsencesClient({
         isFinalized: true
       });
     } catch (e: any) {
-      alert("Erreur lors de la finalisation groupée : " + e.message);
+      snapshots.forEach(restoreLesson);
+      alert("Erreur lors de la finalisation groupée : " + (e?.message || "connexion perdue, réessayez."));
     } finally {
       setBatchFinalizeLoading(false);
     }
@@ -283,6 +285,7 @@ export default function AdminAbsencesClient({
 
   const handleToggleConfirm = async (lessonId: string, studentId: string, currentConfirmed: boolean) => {
     const newConfirmed = !currentConfirmed;
+    const snapshot = lessons.find(l => l.id === lessonId);
     
     setLessons(prev => prev.map(l => {
       if (l.id !== lessonId) return l;
@@ -294,9 +297,14 @@ export default function AdminAbsencesClient({
     }));
 
     try {
-      await toggleConfirmAttendance(lessonId, studentId, newConfirmed);
+      const res = await toggleConfirmAttendance(lessonId, studentId, newConfirmed);
+      if (!res.ok) {
+        restoreLesson(snapshot);
+        alert("Erreur lors de la confirmation : " + res.error);
+      }
     } catch (e: any) {
-      alert("Erreur lors de la confirmation: " + e.message);
+      restoreLesson(snapshot);
+      alert("Erreur lors de la confirmation : " + (e?.message || "connexion perdue, réessayez."));
     }
   };
 
@@ -330,13 +338,17 @@ export default function AdminAbsencesClient({
       : selectedMotif;
 
     try {
-      await updateAttendanceJustification(
+      const res = await updateAttendanceJustification(
         justificationModal.lessonId,
         justificationModal.studentId,
         fullReason,
         "EXCUSED",
         true
       );
+      if (!res.ok) {
+        alert("Erreur lors de l'enregistrement : " + res.error);
+        return;
+      }
 
       setLessons(prev => prev.map(l => {
         if (l.id !== justificationModal.lessonId) return l;
@@ -376,7 +388,7 @@ export default function AdminAbsencesClient({
 
       setJustificationModal(null);
     } catch (e: any) {
-      alert("Erreur lors de l'enregistrement: " + e.message);
+      alert("Erreur lors de l'enregistrement : " + (e?.message || "connexion perdue, réessayez."));
     } finally {
       setJustificationLoading(false);
     }
@@ -388,6 +400,7 @@ export default function AdminAbsencesClient({
     studentId: string, 
     newStatus: "PRESENT" | "ABSENT" | "LATE" | "EXCUSED"
   ) => {
+    const snapshot = lessons.find(l => l.id === lessonId);
     // Optimistic Update
     setLessons(prev => prev.map(l => {
       if (l.id !== lessonId) return l;
@@ -421,14 +434,20 @@ export default function AdminAbsencesClient({
     }));
 
     try {
-      await updateStudentAttendance(lessonId, studentId, newStatus);
+      const res = await updateStudentAttendance(lessonId, studentId, newStatus);
+      if (!res.ok) {
+        restoreLesson(snapshot);
+        alert("Erreur lors de la mise à jour : " + res.error);
+      }
     } catch (e: any) {
-      alert("Erreur lors de la mise à jour: " + e.message);
+      restoreLesson(snapshot);
+      alert("Erreur lors de la mise à jour : " + (e?.message || "connexion perdue, réessayez."));
     }
   };
 
   // Batch Mark All Present
   const handleMarkAllPresent = async (lessonId: string) => {
+    const snapshot = lessons.find(l => l.id === lessonId);
     setLessons(prev => prev.map(l => {
       if (l.id !== lessonId) return l;
 
@@ -445,9 +464,14 @@ export default function AdminAbsencesClient({
     }));
 
     try {
-      await markAllStudentsPresent(lessonId);
+      const res = await markAllStudentsPresent(lessonId);
+      if (!res.ok) {
+        restoreLesson(snapshot);
+        alert("Erreur : " + res.error);
+      }
     } catch (e: any) {
-      alert("Erreur: " + e.message);
+      restoreLesson(snapshot);
+      alert("Erreur : " + (e?.message || "connexion perdue, réessayez."));
     }
   };
 

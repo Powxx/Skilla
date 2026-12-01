@@ -15,7 +15,7 @@ export default async function HRDashboardPage() {
   const schoolYears = await prisma.schoolYear.findMany({ orderBy: { startDate: "desc" } });
   const currentSchoolYear = getCurrentSchoolYear(schoolYears);
 
-  const teachersCount = await prisma.user.count({ where: { role: "TEACHER" } });
+  const teachersCount = await prisma.user.count({ where: { role: "TEACHER", deletedAt: null } });
 
   let lessonsFilter: any = { isCancelled: false };
   if (currentSchoolYear) {

@@ -7,8 +7,6 @@ import { useState, useRef, useEffect } from "react";
 import { useSession } from "next-auth/react";
 import { getCalendarToken, regenerateCalendarToken } from "@/app/actions/settings";
 import { Calendar, Download, Link2, Check, Copy, FileText } from "lucide-react";
-import html2canvas from "html2canvas";
-import jsPDF from "jspdf";
 
 interface WeeklyCalendarProps {
   events: any[];
@@ -78,6 +76,11 @@ export default function WeeklyCalendar({ events, onDateChange, onEventClick, onD
       const toolbar = calendarRef.current.querySelector('.fc-header-toolbar') as HTMLElement;
       if (toolbar) toolbar.style.display = 'none';
 
+      // Chargées à la demande : ~500 ko qui ne pèsent plus sur le chargement initial de la page
+      const [{ default: html2canvas }, { default: jsPDF }] = await Promise.all([
+        import("html2canvas-pro"),
+        import("jspdf"),
+      ]);
       const canvas = await html2canvas(calendarRef.current, {
         scale: 2, // Better quality
         useCORS: true,

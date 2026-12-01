@@ -85,11 +85,6 @@ function roleBadgeClasses(role: Role) {
   }
 }
 
-function canDeleteListedUser(u: ListedUserRow): boolean {
-  if (u.hasTeacherProfile && u.teacherCourseCount > 0) return false;
-  return true;
-}
-
 export default function UsersShell(props: Props) {
   const { users, total, page, pageSize, classes, initialQuery, initialRole, initialConn } = props;
   const router = useRouter();
@@ -398,14 +393,13 @@ export default function UsersShell(props: Props) {
                         >
                           Éditer
                         </button>
-                        {canDeleteListedUser(u) && (
-                          <button
-                            onClick={() => setDeletingUser(u)}
-                            className="px-2 py-1 bg-red-50 border border-red-100 rounded-lg text-[9px] font-black text-red-600 uppercase tracking-widest hover:bg-red-600 hover:text-white transition"
-                          >
-                            ×
-                          </button>
-                        )}
+                        <button
+                          onClick={() => setDeletingUser(u)}
+                          title="Supprimer le compte"
+                          className="px-2 py-1 bg-red-50 border border-red-100 rounded-lg text-[9px] font-black text-red-600 uppercase tracking-widest hover:bg-red-600 hover:text-white transition"
+                        >
+                          ×
+                        </button>
                       </div>
                     </td>
                   </tr>
@@ -492,6 +486,7 @@ export default function UsersShell(props: Props) {
       {deletingUser ? (
         <ConfirmDeleteModal
           label={`${(deletingUser.lastName || "").toUpperCase()} ${deletingUser.firstName || ""}`}
+          keepsHistory={deletingUser.role === "TEACHER"}
           pending={running}
           onClose={() => setDeletingUser(null)}
           onConfirm={() =>
@@ -500,9 +495,18 @@ export default function UsersShell(props: Props) {
               setDeletingUser(null);
               const res = await deleteUserSafe(id);
               setFlash(
-                res.ok
-                  ? { type: "ok", msg: "Utilisateur supprimé." }
-                  : { type: "err", msg: res.error },
+                !res.ok
+                  ? { type: "err", msg: res.error }
+                  : res.data?.archived
+                    ? {
+                        type: "ok",
+                        msg:
+                          "Compte supprimé. Son historique (cours, devoirs, notes…) est conservé." +
+                          (res.data.unassignedLessons > 0
+                            ? ` ${res.data.unassignedLessons} cours à venir sont désormais sans professeur : pensez à les réaffecter.`
+                            : ""),
+                      }
+                    : { type: "ok", msg: "Utilisateur supprimé." },
               );
               router.refresh();
             })
@@ -848,20 +852,35 @@ function EditUserModal({
 
 function ConfirmDeleteModal({
   label,
+  keepsHistory,
   pending,
   onClose,
   onConfirm,
 }: {
   label: string;
+  keepsHistory: boolean;
   pending: boolean;
   onClose: () => void;
   onConfirm: () => void;
 }) {
   return (
     <DialogPortal title="Supprimer le compte ?" subtitle={label} onClose={onClose}>
-      <p className="px-6 pb-2 text-sm text-slate-600">
-        Cette action est définitive. Tous les contrats, notes et données associés à ce compte seront également supprimés.
-      </p>
+      {keepsHistory ? (
+        <div className="space-y-2 px-6 pb-2 text-sm text-slate-600">
+          <p>
+            Le professeur ne pourra plus se connecter et disparaîtra des listes. Ses identifiants et coordonnées
+            seront effacés.
+          </p>
+          <p>
+            Son historique est conservé : cours donnés, devoirs, notes et appréciations saisies, émargements,
+            heures RH… Les cours à venir qui lui sont attribués resteront au planning sans professeur.
+          </p>
+        </div>
+      ) : (
+        <p className="px-6 pb-2 text-sm text-slate-600">
+          Cette action est définitive. Tous les contrats, notes et données associés à ce compte seront également supprimés.
+        </p>
+      )}
       <div className="flex justify-end gap-2 border-t border-slate-100 px-6 py-4">
         <button
           type="button"

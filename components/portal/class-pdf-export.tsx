@@ -2,8 +2,6 @@
 
 import { useState } from "react";
 import { Printer } from "lucide-react";
-import html2canvas from "html2canvas";
-import jsPDF from "jspdf";
 
 type Props = {
   className: string;
@@ -19,6 +17,11 @@ export default function ClassPdfExport({ className, targetId = "class-report-con
 
     setIsExporting(true);
     try {
+      // Chargées à la demande : ~500 ko qui ne pèsent plus sur le chargement initial de la page
+      const [{ default: html2canvas }, { default: jsPDF }] = await Promise.all([
+        import("html2canvas-pro"),
+        import("jspdf"),
+      ]);
       const canvas = await html2canvas(element, {
         scale: 2,
         useCORS: true,

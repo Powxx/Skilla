@@ -454,6 +454,20 @@ export async function DELETE(request: Request) {
       targetIds = group.map(l => l.id);
     }
 
+    // Garde-fou : supprimer un cours efface aussi son appel (absences, retards, justifications).
+    // Sans confirmation explicite (force=true), on refuse et on indique combien de cours sont concernés.
+    if (searchParams.get("force") !== "true") {
+      const withRollCall = await prisma.lesson.count({
+        where: { id: { in: targetIds }, attendances: { some: {} } }
+      });
+      if (withRollCall > 0) {
+        return NextResponse.json(
+          { error: "ROLL_CALL_EXISTS", withRollCall, total: targetIds.length },
+          { status: 409 }
+        );
+      }
+    }
+
     // Delete related substitution requests first
     await prisma.substitutionRequest.deleteMany({
       where: { lessonId: { in: targetIds } }

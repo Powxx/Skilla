@@ -35,7 +35,8 @@ export default async function UsersDataFetcher({
   const pageRaw = Number.parseInt(getParam(searchParams?.page) ?? "1", 10);
   const page = Number.isFinite(pageRaw) && pageRaw > 0 ? pageRaw : 1;
 
-  const clauses: Prisma.UserWhereInput[] = [];
+  // Les comptes supprimés (archivés) restent en base pour l'historique mais ne sont plus gérables ici.
+  const clauses: Prisma.UserWhereInput[] = [{ deletedAt: null }];
 
   if (roleFilter) {
     clauses.push({ role: roleFilter });
@@ -79,7 +80,7 @@ export default async function UsersDataFetcher({
     });
   }
 
-  const where = clauses.length > 0 ? { AND: clauses } : {};
+  const where: Prisma.UserWhereInput = { AND: clauses };
 
   const take = dir === 'prev' ? -PAGE_SIZE : PAGE_SIZE;
   const skip = cursorParam ? 1 : 0;

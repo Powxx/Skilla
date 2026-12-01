@@ -3,7 +3,7 @@
 import { useEffect, useState, useRef } from "react";
 import { createPortal } from "react-dom";
 import { useSession } from "next-auth/react";
-import { getNotifications, getUnreadCount, markAsRead, markAllAsRead } from "@/app/actions/notifications";
+import { markAsRead, markAllAsRead } from "@/app/actions/notifications";
 import { formatDistanceToNow } from "date-fns";
 import { fr } from "date-fns/locale";
 import { PushSubscriptionManager } from "./PushSubscriptionManager";
@@ -73,20 +73,31 @@ export default function NotificationBell() {
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
 
+  const userId = session?.user?.id;
+
+  // Polling via une route GET (et non une server action) pour ne pas bloquer les actions de l'utilisateur
   const fetchNotifications = async () => {
-    if (session?.user?.id) {
-      const data = await getNotifications(session.user.id);
-      const count = await getUnreadCount(session.user.id);
-      setNotifications(data);
-      setUnreadCount(count);
+    if (!userId) return;
+    try {
+      const res = await fetch("/api/notifications/summary?notifications=1", { cache: "no-store" });
+      if (!res.ok) return;
+      const data = await res.json();
+      setNotifications(data.notifications ?? []);
+      setUnreadCount(data.unreadCount ?? 0);
+    } catch {
+      // Réseau indisponible : on réessaiera au prochain tick
     }
   };
 
   useEffect(() => {
+    if (!userId) return;
     fetchNotifications();
-    const interval = setInterval(fetchNotifications, 60000);
+    const interval = setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      fetchNotifications();
+    }, 60000);
     return () => clearInterval(interval);
-  }, [session]);
+  }, [userId]);
 
   const handleOpenNotification = async (notification: any) => {
     setSelectedNotification(notification);

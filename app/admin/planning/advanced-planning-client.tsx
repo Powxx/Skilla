@@ -8,8 +8,6 @@ import frLocale from '@fullcalendar/core/locales/fr';
 import { startOfWeek, format, isWithinInterval, parseISO, endOfWeek, addWeeks, setHours, setMinutes, isSameDay } from 'date-fns';
 import { fr } from 'date-fns/locale';
 import { massDeleteLessons, massDuplicateLessons, getLessonsForTimeframe } from '@/app/actions/planning-mass-actions';
-import html2canvas from 'html2canvas-pro';
-import jsPDF from 'jspdf';
 
 interface AdvancedPlanningClientProps {
   classes: { id: string; name: string }[];
@@ -95,6 +93,11 @@ export default function AdvancedPlanningClient({ classes, teachers, subjects, ro
       const headerToolbar = calendarContainerRef.current.querySelector('.fc-header-toolbar') as HTMLElement;
       if (headerToolbar) headerToolbar.style.display = 'none';
 
+      // Chargées à la demande : ~500 ko qui ne pèsent plus sur le chargement initial de la page
+      const [{ default: html2canvas }, { default: jsPDF }] = await Promise.all([
+        import("html2canvas-pro"),
+        import("jspdf"),
+      ]);
       const canvas = await html2canvas(calendarContainerRef.current, {
         scale: 2,
         useCORS: true,
@@ -180,7 +183,15 @@ export default function AdvancedPlanningClient({ classes, teachers, subjects, ro
     
     setIsMassActionPending(true);
     try {
-      const res = await massDeleteLessons(massDeleteDate);
+      let res = await massDeleteLessons(massDeleteDate);
+      if (!res.success && res.needsConfirm) {
+        const go = confirm(
+          `Attention : ${res.withRollCall} cours concerné(s) ont déjà un appel enregistré (absences, retards, justifications).\n\n` +
+          `Les supprimer effacera définitivement ces données d'appel. Continuer ?`
+        );
+        if (!go) return;
+        res = await massDeleteLessons(massDeleteDate, true);
+      }
       if (res.success) {
         alert(`${res.count} cours supprimés avec succès.`);
         setShowMassActions(false);
@@ -657,7 +668,17 @@ export default function AdvancedPlanningClient({ classes, teachers, subjects, ro
       if (deleteSeries) params.set('deleteSeries', 'true');
       if (deleteGroup) params.set('deleteGroup', 'true');
 
-      const res = await fetch(`/api/lessons?${params.toString()}`, { method: 'DELETE' });
+      let res = await fetch(`/api/lessons?${params.toString()}`, { method: 'DELETE' });
+      if (res.status === 409) {
+        const info = await res.json().catch(() => ({}));
+        const go = confirm(
+          `Attention : ${info.withRollCall ?? "certains"} cours concerné(s) ont déjà un appel enregistré (absences, retards, justifications).\n\n` +
+          `Les supprimer effacera définitivement ces données d'appel. Continuer ?`
+        );
+        if (!go) return;
+        params.set('force', 'true');
+        res = await fetch(`/api/lessons?${params.toString()}`, { method: 'DELETE' });
+      }
       if (res.ok) {
         fetchLessons(currentDate);
         setSelectedEvent(null);
