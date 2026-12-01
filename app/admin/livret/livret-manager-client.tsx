@@ -4,6 +4,7 @@ import React, { useState, useMemo, useRef } from 'react';
 import LivretBody from '@/components/livret/livret-body';
 import Papa from 'papaparse';
 import { createClassCompetency } from '@/app/admin/settings/competencies/actions';
+import { livretLevel } from '@/lib/livret';
 
 type Props = {
   classes: any[];
@@ -88,20 +89,31 @@ export default function AdminLivretManagerClient({ classes, students, semesters 
         {
           id: `comp-${index}-school`,
           name: `${name} (École)`,
-          level: schoolEval?.level || 1,
+          level: livretLevel(schoolEval?.level),
           category: 'SCHOOL',
           lastUpdated: schoolEval?.updatedAt || new Date().toISOString()
         },
         {
           id: `comp-${index}-enterprise`,
           name: `${name} (Entreprise)`,
-          level: enterpriseEval?.level || 1,
+          level: livretLevel(enterpriseEval?.level),
           category: 'ENTERPRISE',
           lastUpdated: enterpriseEval?.updatedAt || new Date().toISOString()
         }
       ];
     });
   }, [selectedStudent, selectedClass, selectedSemesterId]);
+
+  const livretComments = useMemo(() => {
+    const forSemester = (selectedStudent?.livretComments || []).filter((c: any) => c.semesterId === selectedSemesterId);
+    return {
+      SCHOOL: forSemester.find((c: any) => c.category === 'SCHOOL')?.comment ?? '',
+      ENTERPRISE: forSemester.find((c: any) => c.category === 'ENTERPRISE')?.comment ?? '',
+    };
+  }, [selectedStudent, selectedSemesterId]);
+
+  const selectedSemester = semesters.find((s) => s.id === selectedSemesterId);
+  const periodLabel = selectedSemester ? `${selectedSemester.name}${selectedSemester.schoolYear?.name ? ` (${selectedSemester.schoolYear.name})` : ''}` : undefined;
 
   const handleExportEvaluations = () => {
     if (!selectedStudent || !selectedClass) return;
@@ -206,6 +218,8 @@ export default function AdminLivretManagerClient({ classes, students, semesters 
           <LivretBody 
             studentName={`${(selectedStudent.lastName || '').toUpperCase()} ${selectedStudent.firstName || ''}`}
             competencies={livretData}
+            periodLabel={periodLabel}
+            comments={livretComments}
           />
         </div>
       ) : (

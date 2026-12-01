@@ -3,6 +3,7 @@ import { authOptions } from "@/lib/auth-options";
 import { redirect } from "next/navigation";
 import prisma from "@/lib/prisma";
 import LivretBody from "@/components/livret/livret-body";
+import { livretLevel } from "@/lib/livret";
 
 export const dynamic = 'force-dynamic';
 
@@ -33,20 +34,33 @@ export default async function StudentLivretPage({
     }
   });
 
+  // Commentaires généraux : période demandée, sinon la plus récente commentée
+  const livretComments = await prisma.livretComment.findMany({
+    where: { studentId: session.user.id, ...(semesterId ? { semesterId } : {}) },
+    include: { semester: { select: { name: true, startDate: true } } },
+    orderBy: { semester: { startDate: 'desc' } },
+  });
+  const schoolComment = livretComments.find(c => c.category === 'SCHOOL');
+  const enterpriseComment = livretComments.find(c => c.category === 'ENTERPRISE');
+  const commentText = (c?: { comment: string; semester: { name: string } }) =>
+    c ? (semesterId ? c.comment : `${c.comment}\n— ${c.semester.name}`) : '';
+  const schoolCommentText = commentText(schoolComment);
+  const enterpriseCommentText = commentText(enterpriseComment);
+
   const classComps = user.class?.competencies || [];
   
   const schoolEvaluations = classComps
     .filter(cc => cc.category === 'SCHOOL')
     .map(cc => {
       const existing = evaluations.find(e => e.competency === cc.name && e.category === 'SCHOOL');
-      return { id: cc.id, name: cc.name, level: existing?.level || 1, category: 'SCHOOL', lastUpdated: existing?.id || 'new' };
+      return { id: cc.id, name: cc.name, level: livretLevel(existing?.level), category: 'SCHOOL', lastUpdated: existing?.id || 'new' };
     });
 
   const enterpriseEvaluations = classComps
     .filter(cc => cc.category === 'ENTERPRISE')
     .map(cc => {
       const existing = evaluations.find(e => e.competency === cc.name && e.category === 'ENTERPRISE');
-      return { id: cc.id, name: cc.name, level: existing?.level || 1, category: 'ENTERPRISE', lastUpdated: existing?.id || 'new' };
+      return { id: cc.id, name: cc.name, level: livretLevel(existing?.level), category: 'ENTERPRISE', lastUpdated: existing?.id || 'new' };
     });
 
   return (
@@ -60,6 +74,8 @@ export default async function StudentLivretPage({
           studentName={session.user.name || "Moi"}
           competencies={schoolEvaluations}
           isEditable={false}
+          printable={false}
+          comments={{ SCHOOL: schoolCommentText }}
         />
       </section>
 
@@ -72,6 +88,9 @@ export default async function StudentLivretPage({
           studentName={session.user.name || "Moi"}
           competencies={enterpriseEvaluations}
           isEditable={false}
+          printCompetencies={[...schoolEvaluations, ...enterpriseEvaluations]}
+          comments={{ ENTERPRISE: enterpriseCommentText }}
+          printComments={{ SCHOOL: schoolCommentText, ENTERPRISE: enterpriseCommentText }}
         />
       </section>
     </div>

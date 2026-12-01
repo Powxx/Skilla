@@ -3,6 +3,7 @@ import { authOptions } from "@/lib/auth-options";
 import { redirect } from "next/navigation";
 import { resolveTutorStudentId } from "@/lib/employer-access";
 import prisma from "@/lib/prisma";
+import { livretLevel } from "@/lib/livret";
 import ProfLivretClient from "@/app/prof/livret/prof-livret-client";
 
 export const dynamic = 'force-dynamic';
@@ -29,7 +30,7 @@ export default async function EmployerLivretPage({
        where: { tutorId: session.user.id },
        include: { student: { include: { class: true } } }
     }),
-    prisma.semester.findMany({ orderBy: { startDate: 'desc' } })
+    prisma.semester.findMany({ orderBy: { startDate: 'desc' }, include: { schoolYear: { select: { name: true } } } })
   ]);
 
   const semesterId = semesterIdParam || (semesters.length > 0 ? semesters[0].id : undefined);
@@ -53,9 +54,10 @@ export default async function EmployerLivretPage({
   }
 
   const classId = student?.classId;
-  const [classComps, evaluations] = await Promise.all([
+  const [classComps, evaluations, livretComment] = await Promise.all([
     classId ? prisma.classCompetency.findMany({ where: { classId, category: 'ENTERPRISE' } }) : [],
-    studentId ? prisma.evaluation.findMany({ where: { studentId, category: 'ENTERPRISE', semesterId } }) : []
+    studentId ? prisma.evaluation.findMany({ where: { studentId, category: 'ENTERPRISE', semesterId } }) : [],
+    prisma.livretComment.findUnique({ where: { studentId_semesterId_category: { studentId, semesterId, category: 'ENTERPRISE' } } })
   ]);
 
   const mergedEvaluations = classComps.map(cc => {
@@ -63,7 +65,8 @@ export default async function EmployerLivretPage({
     return {
       id: cc.id,
       name: cc.name,
-      level: existing?.level || 1,
+      level: livretLevel(existing?.level),
+      category: 'ENTERPRISE',
       lastUpdated: existing?.id || 'new'
     };
   });
@@ -78,6 +81,7 @@ export default async function EmployerLivretPage({
       <ProfLivretClient 
         students={allTutorStudents.map(c => ({ id: c.student.id, name: `${(c.student.lastName || '').toUpperCase()} ${c.student.firstName || ''}`, className: c.student.class?.name }))}
         initialEvaluations={mergedEvaluations}
+        initialComment={livretComment?.comment ?? ''}
         selectedStudentId={studentId}
         selectedSemesterId={semesterId}
         semesters={semesters}

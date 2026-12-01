@@ -21,6 +21,7 @@ export default async function AdminLivretPage() {
       where: { role: "STUDENT", isActive: true },
       include: { 
         evaluations: true,
+        livretComments: { select: { semesterId: true, category: true, comment: true } },
         class: true
       },
       orderBy: { lastName: 'asc' }

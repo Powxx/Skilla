@@ -1,12 +1,9 @@
 "use client";
 
 import React, { useState } from 'react';
+import { LIVRET_LEVELS, livretLevel } from '@/lib/livret';
 
-const STATUS_MAP: Record<number, { label: string, color: string, bg: string }> = {
-  1: { label: "Non acquis", color: "text-red-700", bg: "bg-red-50 border-red-100" },
-  2: { label: "En cours", color: "text-amber-700", bg: "bg-amber-50 border-amber-100" },
-  3: { label: "Acquis", color: "text-emerald-700", bg: "bg-emerald-50 border-emerald-100" }
-};
+const STATUS_MAP = LIVRET_LEVELS;
 
 export default function AdminCompetenciesRecapClient({ initialClasses, studentsData, semesters }: any) {
   const [selectedClassId, setSelectedClassId] = useState(initialClasses[0]?.id || '');
@@ -82,8 +79,8 @@ export default function AdminCompetenciesRecapClient({ initialClasses, studentsD
                     const evalSchool = s.evaluations.find((e: any) => e.competency === name && e.category === 'SCHOOL');
                     const evalEnt = s.evaluations.find((e: any) => e.competency === name && e.category === 'ENTERPRISE');
                     
-                    const statusSchool = STATUS_MAP[evalSchool?.level || 1];
-                    const statusEnt = STATUS_MAP[evalEnt?.level || 1];
+                    const statusSchool = STATUS_MAP[livretLevel(evalSchool?.level)];
+                    const statusEnt = STATUS_MAP[livretLevel(evalEnt?.level)];
 
                     return (
                       <td key={name as string} className="px-4 py-4 border-l border-slate-100">
@@ -91,7 +88,7 @@ export default function AdminCompetenciesRecapClient({ initialClasses, studentsD
                            {/* School Level */}
                            <div className="flex-1 flex flex-col items-center gap-1">
                               <span className={`w-full text-center py-1.5 rounded-lg text-[9px] font-black uppercase tracking-tight border ${statusSchool.bg} ${statusSchool.color}`}>
-                                {statusSchool.label.split(' ')[0]}
+                                {statusSchool.short}
                               </span>
                            </div>
                            
@@ -100,7 +97,7 @@ export default function AdminCompetenciesRecapClient({ initialClasses, studentsD
                            {/* Enterprise Level */}
                            <div className="flex-1 flex flex-col items-center gap-1">
                               <span className={`w-full text-center py-1.5 rounded-lg text-[9px] font-black uppercase tracking-tight border ${statusEnt.bg} ${statusEnt.color}`}>
-                                {statusEnt.label.split(' ')[0]}
+                                {statusEnt.short}
                               </span>
                            </div>
                         </div>
@@ -133,6 +130,10 @@ export default function AdminCompetenciesRecapClient({ initialClasses, studentsD
           <div className="flex items-center gap-2">
              <div className="w-3 h-3 bg-emerald-100 border border-emerald-200 rounded"></div>
              <span>Acquis</span>
+          </div>
+          <div className="flex items-center gap-2">
+             <div className="w-3 h-3 bg-slate-100 border border-slate-200 rounded"></div>
+             <span>Non applicable / non effectué</span>
           </div>
       </div>
     </div>

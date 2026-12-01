@@ -2,13 +2,15 @@ import { getServerSession } from "next-auth/next";
 import { authOptions } from "@/lib/auth-options";
 import { redirect } from "next/navigation";
 import prisma from "@/lib/prisma";
+import { livretLevel } from "@/lib/livret";
 import ProfLivretClient from "./prof-livret-client";
 
 import { getEffectiveTeacherId } from "@/lib/teacher-utils";
 
 export const dynamic = 'force-dynamic';
 
-export default async function ProfLivretPage({ searchParams }: { searchParams?: { studentId?: string, semesterId?: string } }) {
+export default async function ProfLivretPage({ searchParams }: { searchParams: Promise<{ studentId?: string, semesterId?: string }> }) {
+  const { studentId: studentIdParam, semesterId: semesterIdParam } = await searchParams;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id || (session.user.role !== "TEACHER" && session.user.role !== "ADMIN" && session.user.role !== "SUPER_ADMIN")) {
     redirect("/login");
@@ -41,8 +43,8 @@ export default async function ProfLivretPage({ searchParams }: { searchParams?: 
     prisma.semester.findMany({ orderBy: { startDate: 'desc' }, include: { schoolYear: { select: { name: true } } } })
   ]);
 
-  const studentId = searchParams?.studentId || (students.length > 0 ? students[0].id : undefined);
-  const semesterId = searchParams?.semesterId || (semesters.length > 0 ? semesters[0].id : undefined);
+  const studentId = (studentIdParam && students.some(s => s.id === studentIdParam) ? studentIdParam : undefined) || (students.length > 0 ? students[0].id : undefined);
+  const semesterId = semesterIdParam || (semesters.length > 0 ? semesters[0].id : undefined);
   
   if (!studentId || !semesterId) {
      return (
@@ -56,9 +58,10 @@ export default async function ProfLivretPage({ searchParams }: { searchParams?: 
   const student = students.find(s => s.id === studentId);
   const classId = (student as any)?.classId;
 
-  const [classComps, evaluations] = await Promise.all([
+  const [classComps, evaluations, livretComment] = await Promise.all([
     classId ? prisma.classCompetency.findMany({ where: { classId, category: 'SCHOOL' } }) : [],
-    studentId ? prisma.evaluation.findMany({ where: { studentId, category: 'SCHOOL', semesterId } }) : []
+    studentId ? prisma.evaluation.findMany({ where: { studentId, category: 'SCHOOL', semesterId } }) : [],
+    prisma.livretComment.findUnique({ where: { studentId_semesterId_category: { studentId, semesterId, category: 'SCHOOL' } } })
   ]);
 
   // Combine: if evaluation exists, use its level. Otherwise use class competency name with level 1.
@@ -67,7 +70,8 @@ export default async function ProfLivretPage({ searchParams }: { searchParams?: 
     return {
       id: cc.id,
       name: cc.name,
-      level: existing?.level || 1,
+      level: livretLevel(existing?.level),
+      category: 'SCHOOL',
       lastUpdated: existing?.id || 'new'
     };
   });
@@ -82,6 +86,7 @@ export default async function ProfLivretPage({ searchParams }: { searchParams?: 
       <ProfLivretClient 
         students={students.map(s => ({ id: s.id, name: `${(s.lastName || '').toUpperCase()} ${s.firstName || ''}`, className: s.class?.name }))}
         initialEvaluations={mergedEvaluations}
+        initialComment={livretComment?.comment ?? ''}
         selectedStudentId={studentId}
         selectedSemesterId={semesterId}
         semesters={semesters}

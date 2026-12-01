@@ -90,6 +90,7 @@ model Dispensation {
   createdAt DateTime @default(now())
 
   @@unique([studentId, subjectId])
+  @@index([subjectId])
 }
 
 /// Utilisateur générique de la plateforme Skilla.
@@ -137,6 +138,10 @@ model User {
   grades      Grade[]       /// Notes obtenues
   absences    Attendance[]  /// Émargements / Absences et retards
   reportCards ReportCard[]  /// Bulletins de notes
+  subjectAppraisals        SubjectAppraisal[] @relation("StudentSubjectAppraisals") /// Appréciations par matière reçues
+  authoredSubjectAppraisals SubjectAppraisal[] @relation("AuthoredSubjectAppraisals") /// Appréciations rédigées (prof/admin)
+  livretComments           LivretComment[] @relation("StudentLivretComments") /// Commentaires généraux du livret reçus
+  authoredLivretComments   LivretComment[] @relation("AuthoredLivretComments") /// Commentaires généraux du livret rédigés
   evaluations Evaluation[]  /// Évaluation des compétences Qualiopi
 
   // Demandes de Remplacement
@@ -172,6 +177,7 @@ model User {
   isActive          Boolean @default(true)  /// Compte actif ou suspendu
   deletionRequested Boolean @default(false) /// Demande de suppression RGPD effectuée
   isGeneralAdmin    Boolean @default(false) /// Indique si le compte est l'administrateur général
+  deletedAt         DateTime? /// Compte supprimé (archivé) : masqué partout mais l'historique (cours, notes, devoirs…) est conservé
 
   // Liaison Administrateur <-> Professeur
   linkedTeacherId   String?
@@ -198,6 +204,8 @@ model User {
   @@index([role])
   @@index([lastName, firstName])
   @@index([linkedTeacherId])
+  @@index([deletedAt])
+  @@index([classId])
 }
 
 /// Profil de l'étudiant (Relation 1-à-1 avec User).
@@ -237,7 +245,8 @@ model Class {
   name               String            @unique
   rhythm             RhythmType        @default(WEEKLY)
   cycleWeeks         Int               @default(1)    /// Nombre de semaines composant un cycle d'alternance
-  reportCardsVisible Boolean           @default(true) /// Visibilité des bulletins pour les élèves/parents
+  reportCardsVisible Boolean           @default(true) /// OBSOLÈTE : remplacé par ReportCardRelease (visibilité par période)
+  reportCardReleases ReportCardRelease[]
   students           User[]
   lessons            Lesson[]
   attendanceSheets   AttendanceSheet[]
@@ -279,6 +288,7 @@ model Subject {
   skillMatrix              SkillMatrix[]
   dispensations            Dispensation[]
   classSubjectRequirements ClassSubjectRequirement[]
+  subjectAppraisals        SubjectAppraisal[]
 }
 
 /// Année académique scolaire (ex: "2025-2026").
@@ -301,6 +311,9 @@ model Semester {
   grades       Grade[]
   reportCards  ReportCard[]
   evaluations  Evaluation[]
+  subjectAppraisals SubjectAppraisal[]
+  reportCardReleases ReportCardRelease[]
+  livretComments LivretComment[]
 
   @@index([schoolYearId])
 }
@@ -355,6 +368,8 @@ model Lesson {
   @@index([teacherId])
   @@index([classId])
   @@index([roomId])
+  @@index([substituteId])
+  @@index([isAttendanceValidated, isCancelled, startTime])
 }
 
 /// Feuille d'émargement journalière regroupant plusieurs leçons pour une classe.
@@ -378,6 +393,7 @@ model Attendance {
   studentId    String
   student      User             @relation(fields: [studentId], references: [id], onDelete: Cascade)
 
+  @@unique([lessonId, studentId])
   @@index([lessonId])
   @@index([studentId])
   @@index([status])
@@ -427,6 +443,37 @@ model ReportCard {
   @@unique([studentId, semesterId])
 }
 
+/// Appréciation d'une matière sur le bulletin semestriel d'un élève (saisie par le professeur de la matière ou l'administration).
+/// Publication des bulletins d'une classe pour une période (semestre). Sans enregistrement, les bulletins sont masqués.
+model ReportCardRelease {
+  id         String   @id @default(cuid())
+  visible    Boolean  @default(false) /// Bulletins visibles par les élèves, parents et tuteurs
+  updatedAt  DateTime @updatedAt
+  classId    String
+  class      Class    @relation(fields: [classId], references: [id], onDelete: Cascade)
+  semesterId String
+  semester   Semester @relation(fields: [semesterId], references: [id], onDelete: Cascade)
+
+  @@unique([classId, semesterId])
+}
+
+model SubjectAppraisal {
+  id         String   @id @default(cuid())
+  comment    String   @db.Text
+  updatedAt  DateTime @updatedAt
+  studentId  String
+  student    User     @relation("StudentSubjectAppraisals", fields: [studentId], references: [id], onDelete: Cascade)
+  semesterId String
+  semester   Semester @relation(fields: [semesterId], references: [id], onDelete: Cascade)
+  subjectId  String
+  subject    Subject  @relation(fields: [subjectId], references: [id], onDelete: Cascade)
+  authorId   String?
+  author     User?    @relation("AuthoredSubjectAppraisals", fields: [authorId], references: [id], onDelete: SetNull)
+
+  @@unique([studentId, semesterId, subjectId])
+  @@index([semesterId])
+}
+
 // ==========================================
 // --- ENTREPRISE ET CONTRATS RH ---
 // ==========================================
@@ -464,7 +511,7 @@ model TeacherContract {
 model Evaluation {
   id         String   @id @default(cuid())
   competency String   /// Nom de la compétence évaluée
-  level      Int      /// Niveau d'acquisition (1 à 4)
+  level      Int      /// Niveau d'acquisition : 0 = non applicable / non effectué, 1 = non acquis, 2 = en cours, 3 = acquis
   source     String   /// Outil source d'évaluation
   category   String   @default("SCHOOL") /// Catégorie "SCHOOL" (école) ou "ENTERPRISE" (entreprise)
   studentId  String
@@ -474,6 +521,23 @@ model Evaluation {
   updatedAt  DateTime @updatedAt
 
   @@index([studentId])
+  @@index([semesterId])
+}
+
+/// Commentaire général du livret d'apprentissage, par élève, période et partie (école ou entreprise).
+model LivretComment {
+  id         String   @id @default(cuid())
+  comment    String   @db.Text
+  category   String   /// "SCHOOL" (école) ou "ENTERPRISE" (entreprise)
+  updatedAt  DateTime @updatedAt
+  studentId  String
+  student    User     @relation("StudentLivretComments", fields: [studentId], references: [id], onDelete: Cascade)
+  semesterId String
+  semester   Semester @relation(fields: [semesterId], references: [id], onDelete: Cascade)
+  authorId   String?
+  author     User?    @relation("AuthoredLivretComments", fields: [authorId], references: [id], onDelete: SetNull)
+
+  @@unique([studentId, semesterId, category])
   @@index([semesterId])
 }
 
@@ -518,6 +582,9 @@ model SubstitutionRequest {
   status              SubstitutionStatus @default(PENDING)
   reason              String?            /// Motif indiqué par l'enseignant (maladie, formation, etc.)
   createdAt           DateTime           @default(now())
+
+  @@index([status])
+  @@index([lessonId])
 }
 
 /// Demande d'entretien ou de réunion.

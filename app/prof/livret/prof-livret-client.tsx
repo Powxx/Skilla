@@ -3,9 +3,9 @@
 import React, { useState, useTransition, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import LivretBody from '@/components/livret/livret-body';
-import { updateSkillLevel, addCompetency } from './actions';
+import { updateSkillLevel, saveLivretComment } from './actions';
 
-export default function ProfLivretClient({ students, initialEvaluations, selectedStudentId, selectedSemesterId, semesters, category }: any) {
+export default function ProfLivretClient({ students, initialEvaluations, initialComment, selectedStudentId, selectedSemesterId, semesters, category }: any) {
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
   const [evaluations, setEvaluations] = useState(initialEvaluations);
@@ -32,6 +32,9 @@ export default function ProfLivretClient({ students, initialEvaluations, selecte
       }
     });
   };
+
+  const selectedSemester = semesters.find((s: any) => s.id === selectedSemesterId);
+  const periodLabel = selectedSemester ? `${selectedSemester.name}${selectedSemester.schoolYear?.name ? ` (${selectedSemester.schoolYear.name})` : ''}` : undefined;
 
   const handleNavigation = (studentId: string, semesterId: string) => {
     router.push(`/${category === 'SCHOOL' ? 'prof' : 'employer'}/livret?studentId=${studentId}&semesterId=${semesterId}`);
@@ -69,6 +72,13 @@ export default function ProfLivretClient({ students, initialEvaluations, selecte
           studentName={students.find((s: any) => s.id === selectedStudentId)?.name || "L'élève"}
           competencies={evaluations} 
           isEditable={true}
+          periodLabel={periodLabel}
+          comments={{ [category]: initialComment ?? '' }}
+          editableCommentCategory={category}
+          onSaveComment={async (comment: string) => {
+            await saveLivretComment(selectedStudentId, selectedSemesterId, category, comment);
+            router.refresh();
+          }}
           onUpdate={(id, level) => {
             const comp = evaluations.find((e: any) => e.id === id);
             if (comp) onUpdate(comp.name, level);
