@@ -2,6 +2,7 @@ import prisma from "@/lib/prisma";
 import { formatTeacherName, formatStudentName, formatUserName } from "@/lib/user-utils";
 import { QUALIOPI_ENABLED_KEY } from "@/lib/qualiopi";
 import { getGlobalSettings } from "@/app/actions/settings";
+import { unstable_cache } from "next/cache";
 import {
   subDays,
   startOfWeek,
@@ -356,12 +357,15 @@ export async function calculateAdminDashboardPayload(
   const [semesters, classes, globalSettings, schoolYears] = await Promise.all([
     prisma.semester.findMany({
       orderBy: { startDate: "desc" },
-      include: { schoolYear: { select: { name: true } } },
     }),
     prisma.class.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true } }),
     getGlobalSettings(),
     prisma.schoolYear.findMany({ orderBy: { startDate: "desc" } }),
   ]);
+
+  // Résolutions en mémoire (évite des requêtes de relations, chacune enveloppée dans une transaction par Prisma)
+  const schoolYearNameById = new Map(schoolYears.map((sy) => [sy.id, sy.name]));
+  const classNameById = new Map(classes.map((c) => [c.id, c.name]));
 
   // Détermine le semestre et l'année scolaire en cours en fonction de la date actuelle
   const currentSemester =
@@ -424,17 +428,19 @@ export async function calculateAdminDashboardPayload(
     prisma.user.count({ where: { role: "TEACHER", isActive: true } }),
     prisma.user.findMany({
       where: studentWhere,
+      // Ordre stable : départage les élèves ex aequo dans les classements (élèves à risque…)
+      orderBy: [{ lastName: "asc" }, { firstName: "asc" }, { id: "asc" }],
       select: {
         id: true,
         firstName: true,
         lastName: true,
         classId: true,
         conductPoints: true,
-        class: { select: { id: true, name: true } },
-        responsibles: { select: { id: true } },
-        studentContracts: {
-          where: { endDate: { gte: now } },
-          select: { id: true },
+        _count: {
+          select: {
+            responsibles: true,
+            studentContracts: { where: { endDate: { gte: now } } },
+          },
         },
       },
     }),
@@ -445,7 +451,6 @@ export async function calculateAdminDashboardPayload(
         coefficient: true,
         studentId: true,
         subjectId: true,
-        student: { select: { classId: true } },
       },
     }),
     prisma.attendance.findMany({
@@ -959,14 +964,14 @@ export async function calculateAdminDashboardPayload(
 
   // Couverture de contrat d'alternance/stage des élèves
   const studentsWithContract = students.filter(
-    (s) => s.studentContracts && s.studentContracts.length > 0
+    (s) => s._count.studentContracts > 0
   ).length;
   const contractCoveragePct =
     students.length > 0 ? (studentsWithContract / students.length) * 100 : 0;
 
   // Pourcentage d'élèves ayant au moins un responsable légal lié en BDD
   const studentsWithParentsCount = students.filter(
-    (s) => s.responsibles && s.responsibles.length > 0
+    (s) => s._count.responsibles > 0
   ).length;
   const parentLinkPct =
     students.length > 0 ? (studentsWithParentsCount / students.length) * 100 : 0;
@@ -1049,7 +1054,7 @@ export async function calculateAdminDashboardPayload(
       return {
         id: s.id,
         studentName: formatStudentName(s.firstName, s.lastName),
-        className: s.class?.name || "Sans classe",
+        className: (s.classId && classNameById.get(s.classId)) || "Sans classe",
         unjustifiedCount: count,
         conductPoints: s.conductPoints ?? 100,
       };
@@ -1276,8 +1281,8 @@ export async function calculateAdminDashboardPayload(
       daysLeft: Math.ceil((c.endDate.getTime() - now.getTime()) / (1000 * 60 * 60 * 24)),
     }));
 
-  const studentsWithoutParent = students.filter((s) => s.responsibles.length === 0).length;
-  const studentsWithoutContract = students.filter((s) => s.studentContracts.length === 0).length;
+  const studentsWithoutParent = students.filter((s) => s._count.responsibles === 0).length;
+  const studentsWithoutContract = students.filter((s) => s._count.studentContracts === 0).length;
   const previousSemesterReportCards = previousSemester
     ? reportCards.filter((rc) => rc.semesterId === previousSemester.id)
     : [];
@@ -1405,7 +1410,7 @@ export async function calculateAdminDashboardPayload(
       semesters: semesters.map((s) => ({
         id: s.id,
         name: s.name,
-        schoolYear: s.schoolYear?.name ?? null,
+        schoolYear: (s.schoolYearId && schoolYearNameById.get(s.schoolYearId)) ?? null,
       })),
       classes,
       selectedSemesterId,
@@ -1503,6 +1508,59 @@ export async function calculateAdminDashboardPayload(
       pendingSubstitutions,
     },
   };
+}
+
+/** Tag de cache de la Tour de Contrôle (à invalider pour forcer un recalcul). */
+export const ADMIN_DASHBOARD_CACHE_TAG = "admin-dashboard";
+
+/** Durée de fraîcheur du cache de la Tour de Contrôle, en secondes. */
+export const ADMIN_DASHBOARD_CACHE_SECONDS = 300;
+
+export type CachedAdminDashboard = {
+  payload: AdminDashboardPayload;
+  /** Date ISO du calcul des indicateurs. */
+  generatedAt: string;
+};
+
+/**
+ * Agrégation mise en cache (clé = filtres). Le calcul complet lance une centaine de requêtes :
+ * les visites suivantes sont servies depuis le cache, puis recalculées en arrière-plan
+ * une fois le délai de fraîcheur dépassé (stale-while-revalidate).
+ * Le payload ne contient que des valeurs sérialisables en JSON (aucune Date).
+ */
+const getCachedAdminDashboard = unstable_cache(
+  async (
+    semesterId: string | null,
+    classId: string | null,
+    period: AdminDashboardPeriod,
+  ): Promise<CachedAdminDashboard> => ({
+    payload: await calculateAdminDashboardPayload({
+      semesterId: semesterId ?? undefined,
+      classId: classId ?? undefined,
+      period,
+    }),
+    generatedAt: new Date().toISOString(),
+  }),
+  ["admin-dashboard-payload-v1"],
+  { tags: [ADMIN_DASHBOARD_CACHE_TAG], revalidate: ADMIN_DASHBOARD_CACHE_SECONDS },
+);
+
+/**
+ * Charge la Tour de Contrôle depuis le cache (recalcul si absent ou expiré).
+ */
+export async function loadCachedAdminDashboard(
+  filters: AdminDashboardFilters = {},
+): Promise<CachedAdminDashboard> {
+  try {
+    return await getCachedAdminDashboard(
+      filters.semesterId ?? null,
+      filters.classId ?? null,
+      filters.period ?? "30d",
+    );
+  } catch (error) {
+    console.error("[AdminDashboard] Erreur lors du chargement du payload:", error);
+    throw error;
+  }
 }
 
 /**

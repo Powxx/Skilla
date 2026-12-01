@@ -1,7 +1,7 @@
 import { redirect } from "next/navigation";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth-options";
-import { loadAdminDashboardPayload, type AdminDashboardPeriod } from "@/lib/admin-dashboard-data";
+import { loadCachedAdminDashboard, type AdminDashboardPeriod } from "@/lib/admin-dashboard-data";
 import AdminDashboardClient from "./dashboard-client";
 
 import Link from "next/link";
@@ -32,8 +32,8 @@ export default async function DashboardDataFetcher({
       : "semester";
 
   try {
-    const payload = await loadAdminDashboardPayload({ semesterId, classId, period });
-    return <AdminDashboardClient payload={payload} />;
+    const { payload, generatedAt } = await loadCachedAdminDashboard({ semesterId, classId, period });
+    return <AdminDashboardClient payload={payload} generatedAt={generatedAt} />;
   } catch (error) {
     console.error("[DashboardDataFetcher] Erreur lors du chargement de la tour de contrôle:", error);
     return (

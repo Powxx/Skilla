@@ -2,7 +2,8 @@
 
 import Link from "next/link";
 import { useRouter, usePathname } from "next/navigation";
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useTransition } from "react";
+import { refreshAdminDashboard } from "./actions";
 import {
   BarChart,
   Bar,
@@ -39,6 +40,7 @@ import {
   Layers,
   Check,
   Award,
+  RefreshCw,
 } from "lucide-react";
 import type { AdminDashboardPayload } from "@/lib/admin-dashboard-data";
 import { EVENT_TYPE_LABELS } from "@/lib/sanctions-ui";
@@ -72,7 +74,7 @@ function resetDismissedAlerts() {
   localStorage.removeItem(DISMISSED_ALERTS_KEY);
 }
 
-type Props = { payload: AdminDashboardPayload };
+type Props = { payload: AdminDashboardPayload; generatedAt?: string };
 
 function KpiBox({
   label,
@@ -116,9 +118,22 @@ function KpiBox({
   return content;
 }
 
-export default function AdminDashboardClient({ payload }: Props) {
+export default function AdminDashboardClient({ payload, generatedAt }: Props) {
   const router = useRouter();
   const pathname = usePathname();
+  const [isRefreshing, startRefresh] = useTransition();
+
+  // Les indicateurs sont mis en cache quelques minutes : l'heure de calcul est affichée et un recalcul peut être forcé
+  const generatedLabel = generatedAt
+    ? new Date(generatedAt).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })
+    : null;
+
+  const handleRefresh = () => {
+    startRefresh(async () => {
+      await refreshAdminDashboard();
+      router.refresh();
+    });
+  };
   const {
     filterOptions,
     alerts,
@@ -186,6 +201,21 @@ export default function AdminDashboardClient({ payload }: Props) {
 
         {/* Global Selectors */}
         <div className="flex flex-wrap items-center gap-2">
+          {generatedLabel && (
+            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400" suppressHydrationWarning>
+              Données de {generatedLabel}
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={handleRefresh}
+            disabled={isRefreshing}
+            title="Recalculer les indicateurs"
+            className="flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-black uppercase bg-white border border-slate-200 rounded-xl hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-blue-500 shadow-sm disabled:opacity-60"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${isRefreshing ? "animate-spin" : ""}`} />
+            {isRefreshing ? "Actualisation…" : "Actualiser"}
+          </button>
           <select
             value={filterOptions.selectedSemesterId ?? ""}
             onChange={(e) => updateFilters("semester", e.target.value)}
