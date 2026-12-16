@@ -8,7 +8,7 @@ import { useRouter } from "next/navigation";
 import { createUser, deleteUserSafe, updateUser, importUsersAction, updateAdminPermissions } from "./actions";
 import { useRef } from "react";
 import { useSession } from "next-auth/react";
-import { Shield, ShieldAlert, ShieldCheck, Key, FileText, X, MessageSquare, Phone, Eye, Clock } from "lucide-react";
+import { Shield, ShieldAlert, ShieldCheck, Key, FileText, X, MessageSquare, Phone, Eye, Clock, ClipboardList, Download, Printer, ExternalLink } from "lucide-react";
 import { MessageButton } from "@/components/chat/MessageButton";
 import { format } from "date-fns";
 import { fr } from "date-fns/locale";
@@ -122,6 +122,7 @@ export default function UsersShell(props: Props) {
   const [deletingUser, setDeletingUser] = useState<ListedUserRow | null>(null);
   const [managingPermissions, setManagingPermissions] = useState<ListedUserRow | null>(null);
   const [accessDocumentUser, setAccessDocumentUser] = useState<ListedUserRow | null>(null);
+  const [ficheUser, setFicheUser] = useState<ListedUserRow | null>(null);
 
   const handleExportCSV = async () => {
     const { default: Papa } = await import("papaparse");
@@ -380,6 +381,15 @@ export default function UsersShell(props: Props) {
                                 <Key className="h-3 w-3" />
                             </button>
                         )}
+                        {u.role === Role.STUDENT && (
+                          <button
+                            onClick={() => setFicheUser(u)}
+                            className="px-2 py-1 bg-white border border-slate-200 rounded-lg text-[9px] font-black text-emerald-600 uppercase tracking-widest hover:bg-emerald-50"
+                            title="Fiche élève complète (HTML / PDF)"
+                          >
+                            <ClipboardList className="h-3 w-3" />
+                          </button>
+                        )}
                         <button
                           onClick={() => setAccessDocumentUser(u)}
                           className="px-2 py-1 bg-white border border-slate-200 rounded-lg text-[9px] font-black text-slate-600 uppercase tracking-widest hover:bg-slate-100"
@@ -530,6 +540,8 @@ export default function UsersShell(props: Props) {
               })}
           />
       ) : null}
+
+      {ficheUser ? <StudentFicheModal user={ficheUser} onClose={() => setFicheUser(null)} /> : null}
 
       {accessDocumentUser ? (
         <AccessDocumentModal
@@ -1146,6 +1158,65 @@ Conservez ces identifiants de manière sécurisée.
             {updating ? "Enregistrement..." : "Générer la Fiche TXT"}
           </button>
         </div>
+      </div>
+    </DialogPortal>
+  );
+}
+
+function StudentFicheModal({ user, onClose }: { user: ListedUserRow; onClose: () => void }) {
+  const base = `/api/admin/students/${encodeURIComponent(user.id)}/fiche`;
+  const options = [
+    {
+      href: `${base}?format=pdf`,
+      icon: Printer,
+      title: "PDF",
+      desc: "Ouvre la fiche et la boîte d'impression : choisissez « Enregistrer au format PDF ».",
+      tone: "text-red-600 bg-red-50",
+      download: false,
+    },
+    {
+      href: `${base}?format=html&download=1`,
+      icon: Download,
+      title: "Fichier HTML",
+      desc: "Télécharge un fichier .html autonome, consultable hors ligne.",
+      tone: "text-blue-600 bg-blue-50",
+      download: true,
+    },
+    {
+      href: base,
+      icon: ExternalLink,
+      title: "Consulter",
+      desc: "Affiche la fiche dans un nouvel onglet.",
+      tone: "text-emerald-600 bg-emerald-50",
+      download: false,
+    },
+  ];
+  return (
+    <DialogPortal title="Fiche élève complète" subtitle={`${(user.lastName || "").toUpperCase()} ${user.firstName || ""}`} onClose={onClose}>
+      <div className="space-y-3 p-5">
+        <p className="text-sm text-slate-600">
+          Synthèse (indicateurs clés et points d&apos;attention) puis détail complet : identité, responsables, entreprise,
+          bulletins et notes, assiduité, livret de compétences, sanctions, devoirs, dispenses et démarches.
+        </p>
+        {options.map((o) => (
+          <a
+            key={o.title}
+            href={o.href}
+            target={o.download ? undefined : "_blank"}
+            rel="noopener"
+            onClick={() => onClose()}
+            className="flex items-center gap-3 rounded-xl border border-slate-200 p-3 transition hover:border-slate-300 hover:bg-slate-50"
+          >
+            <span className={`rounded-lg p-2 ${o.tone}`}>
+              <o.icon className="h-4 w-4" />
+            </span>
+            <span>
+              <span className="block text-sm font-black text-slate-900">{o.title}</span>
+              <span className="block text-xs text-slate-500">{o.desc}</span>
+            </span>
+          </a>
+        ))}
+        <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Document confidentiel — données personnelles</p>
       </div>
     </DialogPortal>
   );
