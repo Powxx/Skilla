@@ -1,5 +1,6 @@
 "use server";
 
+import { runAfterResponse } from "@/lib/after-response";
 import prisma from "@/lib/prisma";
 import { getServerSession } from "next-auth/next";
 import { authOptions } from "@/lib/auth-options";
@@ -123,13 +124,13 @@ export async function saveReportCard(data: {
       ...student.responsibles.map((r) => ({ id: r.id, link: "/parent/grades" })),
     ];
     for (const t of targets) {
-      createNotification({
+      runAfterResponse(() => createNotification({
         userId: t.id,
         title: "Bulletin disponible",
         message: `Le bulletin du semestre est désormais disponible pour ${studentName}.`,
         type: "SUCCESS",
         link: t.link,
-      }).catch((e) => console.error(e));
+      }));
     }
   }
 

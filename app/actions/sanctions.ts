@@ -6,6 +6,7 @@ import { authOptions } from "@/lib/auth-options";
 import { revalidatePath, unstable_cache } from "next/cache";
 import { sendPushNotification } from "@/lib/push";
 import { SanctionStatus } from "@prisma/client";
+import { applyDeduction, applyRestoration } from "@/lib/conduct-points";
 
 // ==========================================
 // --- HELPERS ET UTILITAIRES INTERNES ---
@@ -106,8 +107,10 @@ const CONDUCT_THRESHOLDS = [
 
 /**
  * Déduit les points de conduite d'un étudiant et vérifie les franchissements de seuils critiques.
- * Cette opération s'exécute de manière transactionnelle.
- * 
+ * La ligne de l'élève est verrouillée (FOR UPDATE) pendant le calcul : deux sanctions simultanées
+ * ne peuvent plus écraser le retrait l'une de l'autre. Le coût enregistré sur la sanction devient
+ * le nombre de points réellement retirés (plancher à 0), restitué tel quel si la sanction est supprimée.
+ *
  * @param studentId ID de l'étudiant.
  * @param sanctionId ID de la sanction rattachée.
  * @param pointsCost Nombre de points de conduite à retirer.
@@ -115,27 +118,33 @@ const CONDUCT_THRESHOLDS = [
 async function handleConductPoints(studentId: string, sanctionId: string, pointsCost: number) {
   if (pointsCost <= 0) return;
 
-  const student = await prisma.user.findUnique({
-    where: { id: studentId },
-    select: { conductPoints: true, firstName: true, lastName: true },
-  });
-  if (!student) return;
+  const result = await prisma.$transaction(async (tx) => {
+    const rows = await tx.$queryRaw<{ conductPoints: number }[]>`
+      SELECT "conductPoints" FROM "User" WHERE "id" = ${studentId} FOR UPDATE`;
+    if (rows.length === 0) return null;
 
-  const oldPoints = student.conductPoints;
-  const newPoints = Math.max(0, oldPoints - pointsCost); // Empêche de descendre sous 0
-
-  // Déduction et journalisation dans une transaction Prisma
-  await prisma.$transaction([
-    prisma.user.update({ where: { id: studentId }, data: { conductPoints: newPoints } }),
-    prisma.sanctionActionEvent.create({
+    const oldPoints = rows[0].conductPoints;
+    const { newPoints, deducted } = applyDeduction(oldPoints, pointsCost);
+    await tx.user.update({ where: { id: studentId }, data: { conductPoints: newPoints } });
+    await tx.sanction.update({ where: { id: sanctionId }, data: { pointsCost: deducted } });
+    await tx.sanctionActionEvent.create({
       data: {
         studentId,
         sanctionId,
         type: "POINTS_DEDUCTED",
-        description: `${pointsCost} points de conduite retirés (${oldPoints} → ${newPoints}).`,
+        description: `${deducted} points de conduite retirés (${oldPoints} → ${newPoints}).`,
       },
-    }),
-  ]);
+    });
+    return { oldPoints, newPoints };
+  });
+  if (!result) return;
+  const { oldPoints, newPoints } = result;
+
+  const student = await prisma.user.findUnique({
+    where: { id: studentId },
+    select: { firstName: true, lastName: true },
+  });
+  if (!student) return;
 
   // Analyse et notification si un palier critique de points est franchi à la baisse
   for (const threshold of CONDUCT_THRESHOLDS) {
@@ -394,7 +403,7 @@ export async function assignSanction(data: {
   }
 
   const parsedDate = data.date ? new Date(data.date) : new Date();
-  const pointsCost = data.pointsCost ?? 0;
+  const pointsCost = Math.max(0, Math.round(Number(data.pointsCost) || 0));
   const pointsEnabled = await isPointsSystemEnabled();
 
   const sanction = await prisma.sanction.create({
@@ -461,12 +470,7 @@ export async function deleteSanction(id: string) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) throw new Error("Non autorisé");
 
-  const sanction = await prisma.sanction.findUnique({
-    where: { id },
-    include: {
-      student: { select: { id: true, conductPoints: true, firstName: true, lastName: true } },
-    },
-  });
+  const sanction = await prisma.sanction.findUnique({ where: { id } });
   if (!sanction) throw new Error("Sanction introuvable.");
 
   const isIssuer = sanction.givenById === session.user.id;
@@ -474,34 +478,27 @@ export async function deleteSanction(id: string) {
   if (!isAdmin && !isIssuer) throw new Error("Non autorisé à supprimer cette sanction.");
 
   const pointsEnabled = await isPointsSystemEnabled();
-  const operations: any[] = [];
 
-  // Restauration des points de conduite avec plafond strict de 100 dans la transaction
-  if (pointsEnabled && sanction.pointsCost > 0) {
-    const currentPoints = sanction.student?.conductPoints ?? 100;
-    const restoredPoints = Math.min(100, currentPoints + sanction.pointsCost);
-
-    operations.push(
-      prisma.user.update({
-        where: { id: sanction.studentId },
-        data: { conductPoints: restoredPoints },
-      })
-    );
-
-    operations.push(
-      prisma.sanctionActionEvent.create({
-        data: {
-          studentId: sanction.studentId,
-          type: "POINTS_RESTORED",
-          description: `Sanction annulée : ${sanction.pointsCost} point(s) de conduite restitué(s) (${currentPoints} → ${restoredPoints}).`,
-        },
-      })
-    );
-  }
-
-  operations.push(prisma.sanction.delete({ where: { id } }));
-
-  await prisma.$transaction(operations);
+  await prisma.$transaction(async (tx) => {
+    // Restitution des points réellement retirés (ligne verrouillée, plafond de 100).
+    if (pointsEnabled && sanction.pointsCost > 0) {
+      const rows = await tx.$queryRaw<{ conductPoints: number }[]>`
+        SELECT "conductPoints" FROM "User" WHERE "id" = ${sanction.studentId} FOR UPDATE`;
+      if (rows.length > 0) {
+        const currentPoints = rows[0].conductPoints;
+        const { newPoints, restored } = applyRestoration(currentPoints, sanction.pointsCost);
+        await tx.user.update({ where: { id: sanction.studentId }, data: { conductPoints: newPoints } });
+        await tx.sanctionActionEvent.create({
+          data: {
+            studentId: sanction.studentId,
+            type: "POINTS_RESTORED",
+            description: `Sanction annulée : ${restored} point(s) de conduite restitué(s) (${currentPoints} → ${newPoints}).`,
+          },
+        });
+      }
+    }
+    await tx.sanction.delete({ where: { id } });
+  });
 
   revalidatePath("/admin/sanctions");
   revalidatePath("/prof/sanctions");

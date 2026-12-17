@@ -100,7 +100,7 @@ model User {
   username      String? @unique
   password      String?
   role          Role    @default(STUDENT)
-  calendarToken String? @unique @default(cuid()) /// Jeton pour l'abonnement calendrier ICS extérieur
+  calendarToken String? @unique @default(dbgenerated("replace(((gen_random_uuid())::text || (gen_random_uuid())::text), '-'::text, ''::text)")) /// Jeton secret (aléatoire, généré par Postgres) pour l'abonnement calendrier ICS extérieur
 
   // Identité
   name      String? /// Format combiné historique "Prénom Nom"
@@ -158,7 +158,6 @@ model User {
   gameScores          GameScore[]            /// Scores de mini-jeux pédagogiques
   assignedGrades      Grade[]                @relation("TeacherGrades") /// Notes saisies par ce professeur
   homeworkCompletions HomeworkCompletion[]   @relation("StudentHomeworkCompletions")
-  scheduledNotifications ScheduledNotification[] @relation("ScheduledNotificationSender")
 
   // Gamification & Assiduité
   loginStreak    Int                   @default(0)  /// Série de connexions quotidiennes consécutives
@@ -708,27 +707,6 @@ model HomeworkCompletion {
   @@unique([lessonId, studentId])
   @@index([lessonId])
   @@index([studentId])
-}
-
-/// Notification programmée pour un envoi différé automatique.
-model ScheduledNotification {
-  id             String    @id @default(cuid())
-  title          String
-  message        String
-  type           String    @default("INFO")
-  target         String    /// ALL_STUDENTS, ALL_TEACHERS, ALL_PARENTS, ALL_TUTORS, CLASS, INDIVIDUAL
-  targetClassId  String?
-  targetUserId   String?
-  includeParents Boolean   @default(false)
-  scheduledFor   DateTime
-  status         String    @default("PENDING") /// PENDING, SENT, CANCELLED
-  createdAt      DateTime  @default(now())
-  sentAt         DateTime?
-  senderId       String
-  sender         User      @relation("ScheduledNotificationSender", fields: [senderId], references: [id])
-
-  @@index([status, scheduledFor])
-  @@index([senderId])
 }
 
 /// Journal des notifications collectives envoyées à une classe.

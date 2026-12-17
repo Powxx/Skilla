@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { runAfterResponse } from "@/lib/after-response";
 import { startOfWeek, endOfWeek } from "date-fns";
 import { NextResponse } from "next/server";
 import { apiErrorResponse } from "@/lib/api-errors";
@@ -350,13 +351,13 @@ export async function PUT(request: Request) {
           const room = updateData.roomId ? await prisma.room.findUnique({ where: { id: updateData.roomId } }) : null;
           const subjectName = lesson.isFreeLesson ? (lesson.customSubject || "Cours libre") : (lesson.subject?.name || "Sans matière");
           for (const student of lesson.class.students) {
-            createNotification({
+            runAfterResponse(() => createNotification({
               userId: student.id,
               title: "Changement de salle",
               message: `Le cours de ${subjectName} aura lieu en ${room?.name || 'salle non définie'}.`,
               type: "INFO",
               link: "/student/planning"
-            }).catch(e => console.error(e));
+            }));
           }
         }
       }
@@ -366,13 +367,13 @@ export async function PUT(request: Request) {
         if (isEnabled) {
           const subjectName = lesson.isFreeLesson ? (lesson.customSubject || "Cours libre") : (lesson.subject?.name || "Sans matière");
           for (const student of lesson.class.students) {
-            createNotification({
+            runAfterResponse(() => createNotification({
               userId: student.id,
               title: "Cours annulé",
-              message: `Le cours de ${subjectName} du ${lesson.startTime.toLocaleDateString('fr-FR')} a été annulé.`,
+              message: `Le cours de ${subjectName} du ${lesson.startTime.toLocaleDateString('fr-FR', { timeZone: 'Europe/Paris' })} a été annulé.`,
               type: "ERROR",
               link: "/student/planning"
-            }).catch(e => console.error(e));
+            }));
           }
         }
       }

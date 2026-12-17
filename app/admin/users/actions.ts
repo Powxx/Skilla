@@ -36,6 +36,27 @@ function canManageSuperAdmins(session: Awaited<ReturnType<typeof requireAdmin>>)
 const MIN_PASSWORD_LENGTH = 8;
 
 const SUPER_ADMIN_FORBIDDEN = "Seul un Super Admin peut attribuer ou modifier un compte Super Admin.";
+const PROTECTED_ACCOUNT_FORBIDDEN = "Seul l'Administrateur Général peut modifier ce compte.";
+
+/**
+ * Comptes que seul un SUPER_ADMIN ou l'Administrateur Général peut modifier ou supprimer :
+ * Super Admin et Administrateur Général (sinon un admin ordinaire pourrait changer leur mot de passe et prendre leurs droits).
+ */
+function isProtectedAccount(target: { role: Role; isGeneralAdmin: boolean }): boolean {
+  return target.role === Role.SUPER_ADMIN || target.isGeneralAdmin;
+}
+
+/** Champs modifiables par `updateAdminPermissions` (jamais le rôle, le mot de passe ou l'e-mail). */
+const ADMIN_PERMISSION_FIELDS = [
+  "canManageUsers",
+  "canManageSettings",
+  "canManagePlanning",
+  "canManageRH",
+  "canAccessLivrets",
+  "canImpersonate",
+  "isGeneralAdmin",
+  "isActive",
+] as const;
 
 function roleLabelsFr(r: Role): string {
   const map: Record<Role, string> = {
@@ -69,7 +90,12 @@ export async function updateAdminPermissions(input: {
     return { ok: false, error: "Action réservée à l'Administrateur Général." };
   }
 
-  const { userId, ...data } = input;
+  const { userId } = input;
+  // Une Server Action reçoit le JSON brut du client : on ne garde que les booléens attendus.
+  const data: Prisma.UserUpdateInput = {};
+  for (const field of ADMIN_PERMISSION_FIELDS) {
+    if (typeof input[field] === "boolean") data[field] = input[field];
+  }
 
   if (session?.user?.role !== "SUPER_ADMIN") {
     const target = await prisma.user.findUnique({ where: { id: userId }, select: { role: true } });
@@ -290,6 +316,18 @@ export async function updateUser(input: {
   if ((existing.role === Role.SUPER_ADMIN || newRole === Role.SUPER_ADMIN) && !canManageSuperAdmins(session)) {
     return { ok: false, error: SUPER_ADMIN_FORBIDDEN };
   }
+  if (isProtectedAccount(existing) && !canManageSuperAdmins(session)) {
+    return { ok: false, error: PROTECTED_ACCOUNT_FORBIDDEN };
+  }
+  // Changer le mot de passe d'un autre administrateur reviendrait à pouvoir se connecter avec ses droits.
+  if (
+    newPassword?.trim() &&
+    existing.role === Role.ADMIN &&
+    existing.id !== session.user.id &&
+    !canManageSuperAdmins(session)
+  ) {
+    return { ok: false, error: "Seul l'Administrateur Général peut changer le mot de passe d'un autre administrateur." };
+  }
 
   let username = existing.username;
   if (!username) {
@@ -445,6 +483,7 @@ export async function deleteUserSafe(
       select: {
         id: true,
         role: true,
+        isGeneralAdmin: true,
         deletedAt: true,
         _count: {
           select: {
@@ -462,8 +501,8 @@ export async function deleteUserSafe(
       return { ok: false, error: "Utilisateur introuvable." };
     }
 
-    if (existing.role === Role.SUPER_ADMIN && !canManageSuperAdmins(session)) {
-      return { ok: false, error: SUPER_ADMIN_FORBIDDEN };
+    if (isProtectedAccount(existing) && !canManageSuperAdmins(session)) {
+      return { ok: false, error: PROTECTED_ACCOUNT_FORBIDDEN };
     }
 
     const adminCount = await prisma.user.count({ where: { role: Role.ADMIN, deletedAt: null } });
@@ -518,9 +557,6 @@ export async function deleteUserSafe(
       // 6. Notifications & Web Push
       await tx.notification.deleteMany({ where: { userId } });
       await tx.classNotificationLog.deleteMany({ where: { senderId: userId } });
-      await tx.scheduledNotification.deleteMany({
-        where: { OR: [{ senderId: userId }, { targetUserId: userId }] }
-      });
       await tx.pushSubscription.deleteMany({ where: { userId } });
 
       // 7. Sanctions & Discipline
@@ -621,9 +657,6 @@ async function archiveUser(userId: string): Promise<number> {
     await tx.teacherAvailability.deleteMany({ where: { teacherId: userId } });
     await tx.pushSubscription.deleteMany({ where: { userId } });
     await tx.notification.deleteMany({ where: { userId } });
-    await tx.scheduledNotification.deleteMany({
-      where: { status: "PENDING", OR: [{ senderId: userId }, { targetUserId: userId }] },
-    });
     await tx.user.updateMany({
       where: { linkedTeacherId: userId },
       data: { linkedTeacherId: null },
@@ -666,132 +699,100 @@ export async function importUsersAction(users: Array<{
   role: Role;
   classId?: string;
   password?: string;
-}>): Promise<MutationResult<{ count: number }>> {
+}>): Promise<MutationResult<{ count: number; skipped: number }>> {
   const session = await requireAdmin();
   if (!session) return { ok: false, error: USERS_PERMISSION_DENIED };
 
   let count = 0;
+  let skipped = 0;
   const defaultPasswordHash = await bcrypt.hash("Skilla2026!", 10);
+  const classCache = new Map<string, string | null>();
+  const resolveClassId = async (raw: string | undefined): Promise<string | null> => {
+    const key = raw?.trim();
+    if (!key) return null;
+    if (!classCache.has(key)) {
+      const found = await prisma.class.findFirst({ where: { OR: [{ id: key }, { name: key }] }, select: { id: true } });
+      classCache.set(key, found?.id ?? null);
+    }
+    return classCache.get(key)!;
+  };
 
   for (const user of users) {
     const email = user.email?.trim() ? user.email.trim().toLowerCase() : null;
-    const firstName = user.firstName.trim();
-    const lastName = user.lastName.trim();
+    const firstName = user.firstName?.trim() ?? "";
+    const lastName = user.lastName?.trim() ?? "";
     const fullName = formatUserName(firstName, lastName);
     const role = user.role;
 
-    if (!firstName || !lastName || !role) continue;
-    if (!ADMIN_ROLES.includes(role)) continue;
-    if (role === Role.SUPER_ADMIN && !canManageSuperAdmins(session)) continue;
-
-    // Un mot de passe fourni trop court est ignoré au profit du mot de passe par défaut
-    const passwordHash = user.password && user.password !== "Skilla2026!" && user.password.length >= MIN_PASSWORD_LENGTH
-      ? await bcrypt.hash(user.password, 10)
-      : defaultPasswordHash;
-
-    const generatedUsername = await generateUniqueUsername(firstName, lastName);
+    if (!firstName || !lastName || !ADMIN_ROLES.includes(role)) { skipped++; continue; }
+    if (role === Role.SUPER_ADMIN && !canManageSuperAdmins(session)) { skipped++; continue; }
 
     try {
-      let existingUser = null;
-      if (email) {
-        existingUser = await prisma.user.findFirst({
-          where: {
-            OR: [
-              { email },
-              { username: generatedUsername }
-            ]
-          }
-        });
-      } else {
-        existingUser = await prisma.user.findUnique({
-          where: { username: generatedUsername }
-        });
-      }
+      // Compte existant : par e-mail s'il est fourni, sinon même nom, prénom et rôle (évite les doublons à chaque réimport).
+      const existingUser = await prisma.user.findFirst({
+        where: email
+          ? { email }
+          : {
+              deletedAt: null,
+              role,
+              firstName: { equals: firstName, mode: "insensitive" },
+              lastName: { equals: lastName, mode: "insensitive" },
+            },
+        select: { id: true, role: true, isGeneralAdmin: true, email: true, studentProfile: { select: { id: true } } },
+      });
+      const classId = role === Role.STUDENT ? await resolveClassId(user.classId) : null;
 
       if (existingUser) {
-        if (existingUser.role === Role.SUPER_ADMIN && !canManageSuperAdmins(session)) continue;
-        if (role === Role.STUDENT && user.classId) {
-          const targetClass = await prisma.class.findFirst({
-            where: { OR: [{ id: user.classId }, { name: user.classId }] }
-          });
-          const classConnect = targetClass ? { connect: { id: targetClass.id } } : undefined;
+        if (isProtectedAccount(existingUser) && !canManageSuperAdmins(session)) { skipped++; continue; }
+        // L'import ne change jamais le rôle d'un compte existant : un changement de rôle passe par la fiche
+        // (contrôles du dernier admin, profil élève, cours associés…).
+        if (existingUser.role !== role) { skipped++; continue; }
 
-          await prisma.user.update({
-            where: { id: existingUser.id },
-            data: {
-              firstName,
-              lastName,
-              name: fullName,
-              role,
-              email: email || existingUser.email,
-              class: classConnect
-            }
-          });
-        } else {
-          await prisma.user.update({
-            where: { id: existingUser.id },
-            data: {
-              firstName,
-              lastName,
-              name: fullName,
-              role,
-              email: email || existingUser.email
-            }
-          });
+        const data: Prisma.UserUpdateInput = { firstName, lastName, name: fullName, email: email || existingUser.email };
+        if (role === Role.STUDENT && classId) {
+          data.class = { connect: { id: classId } };
+          data.studentProfile = existingUser.studentProfile
+            ? { update: { classId } }
+            : { create: { classId } };
         }
-      } else {
-        if (role === Role.STUDENT && user.classId) {
-          const targetClass = await prisma.class.findFirst({
-            where: { OR: [{ id: user.classId }, { name: user.classId }] }
-          });
-          if (targetClass) {
-            await prisma.user.create({
-              data: {
-                email,
-                username: generatedUsername,
-                password: passwordHash,
-                role,
-                firstName,
-                lastName,
-                name: fullName,
-                class: { connect: { id: targetClass.id } },
-                studentProfile: { create: { classId: targetClass.id } }
-              }
-            });
-          }
-        } else if (role === Role.TEACHER) {
-          await prisma.user.create({
-            data: {
-              email,
-              username: generatedUsername,
-              password: passwordHash,
-              role,
-              firstName,
-              lastName,
-              name: fullName,
-              contract: { create: { hourlyRate: 0, annualHours: 0 } }
-            }
-          });
-        } else {
-          await prisma.user.create({
-            data: {
-              email,
-              username: generatedUsername,
-              password: passwordHash,
-              role,
-              firstName,
-              lastName,
-              name: fullName
-            }
-          });
-        }
+        await prisma.user.update({ where: { id: existingUser.id }, data });
+        count++;
+        continue;
       }
+
+      // Un élève dont la classe est indiquée mais introuvable n'est pas créé (évite un élève sans classe par erreur de saisie).
+      if (role === Role.STUDENT && user.classId?.trim() && !classId) { skipped++; continue; }
+
+      // Un mot de passe fourni trop court est ignoré au profit du mot de passe par défaut
+      const passwordHash = user.password && user.password !== "Skilla2026!" && user.password.length >= MIN_PASSWORD_LENGTH
+        ? await bcrypt.hash(user.password, 10)
+        : defaultPasswordHash;
+
+      await prisma.user.create({
+        data: {
+          email,
+          username: await generateUniqueUsername(firstName, lastName),
+          password: passwordHash,
+          role,
+          firstName,
+          lastName,
+          name: fullName,
+          ...(role === Role.STUDENT
+            ? {
+                ...(classId ? { class: { connect: { id: classId } } } : {}),
+                studentProfile: { create: { classId } },
+              }
+            : {}),
+          ...(role === Role.TEACHER ? { contract: { create: { hourlyRate: 0, annualHours: 0 } } } : {}),
+        },
+      });
       count++;
     } catch (e) {
-      console.error("Error importing user:", email || generatedUsername, e);
+      skipped++;
+      console.error("Error importing user:", email || fullName, e);
     }
   }
 
   revalidatePath("/admin/users");
-  return { ok: true, data: { count } };
+  return { ok: true, data: { count, skipped } };
 }

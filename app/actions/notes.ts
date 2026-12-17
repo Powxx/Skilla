@@ -1,5 +1,6 @@
 "use server";
 
+import { runAfterResponse } from "@/lib/after-response";
 import prisma from "@/lib/prisma";
 import { createNotification, checkEventEnabled } from "@/lib/notifications";
 import { getServerSession } from "next-auth/next";
@@ -205,13 +206,13 @@ export async function saveGradesBatch(
           ? `${e.originalNote}/${e.scale}` 
           : `${e.note}/20`;
 
-        createNotification({
+        runAfterResponse(() => createNotification({
           userId: e.studentId,
           title: "Nouvelle note disponible",
           message: `Une nouvelle note a été publiée en ${subjectNameById.get(e.matiereId)}. Note : ${displayScore}.`,
           type: "INFO",
           link: "/student/grades"
-        }).catch(err => console.error("Failed to send notification:", err));
+        }));
       }
     }
 

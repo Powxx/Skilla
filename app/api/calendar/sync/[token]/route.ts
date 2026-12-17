@@ -13,7 +13,7 @@ export async function GET(
   }
 
   const user = await prisma.user.findUnique({
-    where: { calendarToken: token },
+    where: { calendarToken: token, isActive: true, deletedAt: null }, // compte suspendu ou supprimé : flux coupé
     select: {
       id: true,
       role: true,

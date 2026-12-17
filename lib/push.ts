@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import webpush from "web-push";
+import { runAfterResponse } from "@/lib/after-response";
 
 /**
  * Envoi de notifications push (usage serveur interne uniquement).
@@ -25,8 +26,16 @@ export async function sendPushNotification(userId: string, payload: { title: str
   return sendPushNotificationBatch([userId], payload);
 }
 
+/**
+ * Programme l'envoi après la réponse (voir `runAfterResponse`) : les appelants n'ont pas besoin d'attendre
+ * et l'envoi n'est plus coupé quand la fonction serverless se met en pause.
+ */
 export async function sendPushNotificationBatch(userIds: string[], payload: { title: string; body: string; url?: string }) {
   if (!userIds || userIds.length === 0) return;
+  runAfterResponse(() => deliverPushBatch(userIds, payload));
+}
+
+async function deliverPushBatch(userIds: string[], payload: { title: string; body: string; url?: string }) {
 
   const subscriptions = await prisma.pushSubscription.findMany({
     where: { userId: { in: userIds } },

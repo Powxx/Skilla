@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { runAfterResponse } from "@/lib/after-response";
 import { NextResponse } from "next/server";
 import { apiErrorResponse } from "@/lib/api-errors";
 import { getServerSession } from "next-auth/next";
@@ -194,13 +195,13 @@ export async function PUT(request: Request) {
         const subTeacherName = updatedLesson.substitute?.lastName || updatedLesson.teacher?.lastName || "l'intervenant";
         
         for (const student of updatedLesson.class.students) {
-          createNotification({
+          runAfterResponse(() => createNotification({
             userId: student.id,
             title: "Remplacement validé",
-            message: `M. ${subTeacherName} assurera le cours de ${subjectName} du ${updatedLesson.startTime.toLocaleDateString('fr-FR')}.`,
+            message: `M. ${subTeacherName} assurera le cours de ${subjectName} du ${updatedLesson.startTime.toLocaleDateString('fr-FR', { timeZone: 'Europe/Paris' })}.`,
             type: "SUCCESS",
             link: "/student/planning"
-          }).catch(e => console.error(e));
+          }));
         }
       }
     }

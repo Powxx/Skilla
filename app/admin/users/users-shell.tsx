@@ -172,7 +172,7 @@ export default function UsersShell(props: Props) {
         transition(async () => {
           const res = await importUsersAction(payload);
           if (res.ok) {
-            setFlash({ type: "ok", msg: `${res.data?.count} utilisateurs importés/mis à jour avec succès.` });
+            setFlash({ type: "ok", msg: `${res.data?.count ?? 0} utilisateurs importés/mis à jour avec succès.${res.data?.skipped ? ` ${res.data.skipped} ligne(s) ignorée(s) (données invalides, classe introuvable, changement de rôle ou compte protégé).` : ""}` });
             router.refresh();
           } else {
             setFlash({ type: "err", msg: res.error });

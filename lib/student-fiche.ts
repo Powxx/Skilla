@@ -243,10 +243,24 @@ function weightedAverage(items: { value: number; coefficient: number }[]): numbe
   return coef > 0 ? sum / coef : null;
 }
 
-/** Moyenne générale d'un bulletin : moyenne simple des moyennes de matières (hors dispenses). */
+function mean(values: (number | null)[]): number | null {
+  const v = values.filter((a): a is number => a !== null);
+  return v.length ? v.reduce((a, x) => a + x, 0) / v.length : null;
+}
+
+/**
+ * Moyenne générale, même règle que le bulletin : moyenne simple des moyennes de matières
+ * (chaque moyenne de matière étant pondérée par les coefficients des notes).
+ */
 function bulletinGeneralAverage(b: BulletinData): number | null {
-  const avgs = b.subjects.map((s) => s.average).filter((a): a is number => a !== null);
-  return avgs.length ? avgs.reduce((a, v) => a + v, 0) / avgs.length : null;
+  return mean(b.subjects.map((s) => s.average));
+}
+
+/** Même règle que `bulletinGeneralAverage`, calculée directement à partir des notes (élève sans classe). */
+function generalAverageFromGrades(grades: { subjectId: string; value: number; coefficient: number }[]): number | null {
+  const bySubject = new Map<string, { value: number; coefficient: number }[]>();
+  for (const g of grades) bySubject.set(g.subjectId, [...(bySubject.get(g.subjectId) ?? []), g]);
+  return mean([...bySubject.values()].map(weightedAverage));
 }
 
 function gradeClass(value: number | null): string {
@@ -270,9 +284,13 @@ export function renderStudentFicheHtml(data: StudentFicheData, opts: { autoPrint
   };
 
   // ---------- Indicateurs ----------
-  const overallAverage = weightedAverage(data.grades);
-  const currentBulletin = data.currentSemesterId ? data.bulletins.get(data.currentSemesterId) : undefined;
-  const currentAverage = currentBulletin ? bulletinGeneralAverage(currentBulletin) : null;
+  // Moyenne de chaque période (règle du bulletin), puis moyenne des périodes : même chiffre que les blocs de détail.
+  const periodAverage = (semesterId: string) => {
+    const b = data.bulletins.get(semesterId);
+    return b ? bulletinGeneralAverage(b) : generalAverageFromGrades(data.grades.filter((g) => g.semesterId === semesterId));
+  };
+  const overallAverage = mean(data.semesters.map((s) => periodAverage(s.id)));
+  const currentAverage = data.currentSemesterId ? periodAverage(data.currentSemesterId) : null;
 
   const records = data.attendances;
   const nonExcusedAbs = records.filter((a) => a.status === "ABSENT");
@@ -393,7 +411,7 @@ export function renderStudentFicheHtml(data: StudentFicheData, opts: { autoPrint
   const semesterBlocks = data.semesters.map((s) => {
     const b = data.bulletins.get(s.id);
     const semGrades = data.grades.filter((g) => g.semesterId === s.id);
-    const general = b ? bulletinGeneralAverage(b) : weightedAverage(semGrades);
+    const general = periodAverage(s.id);
     const published = releaseBySemester.get(s.id) === true;
     const bulletinTable = b
       ? table(
@@ -597,7 +615,7 @@ export function renderStudentFicheHtml(data: StudentFicheData, opts: { autoPrint
       </div>
     </div>
     <div class="kpis">
-      ${kpi("Moyenne générale", `${num(overallAverage)}<small>/20</small>`, `${data.grades.length} note(s), toutes périodes`, gradeClass(overallAverage))}
+      ${kpi("Moyenne générale", `${num(overallAverage)}<small>/20</small>`, `moyenne des ${data.semesters.length} période(s) · ${data.grades.length} note(s)`, gradeClass(overallAverage))}
       ${kpi("Période en cours", `${num(currentAverage)}<small>/20</small>`, esc(data.currentSemesterId ? semesterLabel(data.currentSemesterId) : "Aucune période en cours"), gradeClass(currentAverage))}
       ${kpi("Taux de présence", pct(attendanceRate), `${hours(missedMinutes)} manquées`, attendanceRate === null ? "" : attendanceRate < 0.8 ? "bad" : attendanceRate < 0.9 ? "warn" : "good")}
       ${kpi("Absences", `${nonExcusedAbs.length + excusedAbs.length}`, `${nonExcusedAbs.length} non justifiée(s) · ${excusedAbs.length} justifiée(s)`, nonExcusedAbs.length >= 6 ? "bad" : nonExcusedAbs.length >= 3 ? "warn" : "")}

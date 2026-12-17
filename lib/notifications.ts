@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { revalidatePath } from "next/cache";
+import { subMonths } from "date-fns";
 import { sendPushNotification, sendPushNotificationBatch } from "@/lib/push";
 
 /**
@@ -116,4 +117,12 @@ export async function notifyClass(
 
   revalidatePath("/");
   return { notifications, log };
+}
+
+/** Supprime les notifications de plus d'un mois (cron mensuel et bouton des paramètres admin). */
+export async function deleteOldNotifications(): Promise<number> {
+  const result = await prisma.notification.deleteMany({
+    where: { createdAt: { lt: subMonths(new Date(), 1) } },
+  });
+  return result.count;
 }

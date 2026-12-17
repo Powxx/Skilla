@@ -1,6 +1,5 @@
-import { prisma } from "@/lib/prisma";
+import { deleteOldNotifications } from "@/lib/notifications";
 import { NextResponse } from "next/server";
-import { subMonths } from "date-fns";
 
 /**
  * Route pour le Cron Job (ex: Vercel Cron)
@@ -15,20 +14,12 @@ export async function GET(request: Request) {
     return new NextResponse('Non autorisé', { status: 401 });
   }
 
-  const oneMonthAgo = subMonths(new Date(), 1);
-
   try {
-    const result = await prisma.notification.deleteMany({
-      where: {
-        createdAt: {
-          lt: oneMonthAgo,
-        },
-      },
-    });
+    const count = await deleteOldNotifications();
 
     return NextResponse.json({ 
       success: true, 
-      message: `Nettoyage automatique réussi : ${result.count} notifications supprimées.`,
+      message: `Nettoyage automatique réussi : ${count} notifications supprimées.`,
       date: new Date().toISOString()
     });
   } catch (error) {

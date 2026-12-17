@@ -381,6 +381,8 @@ export async function markAsRead(conversationId: string) {
   await prisma.chatMessage.updateMany({
     where: {
       conversationId,
+      // Seul un participant peut marquer comme lus les messages de la conversation
+      conversation: { OR: [{ participant1Id: session.user.id }, { participant2Id: session.user.id }] },
       senderId: { not: session.user.id },
       isRead: false
     },
